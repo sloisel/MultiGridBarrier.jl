@@ -454,6 +454,12 @@ function amg(geom::Geometry{T,<:Any,<:Any,<:Any,FEM2D_P2{T,B}};
         full_riders = Dict(:broken_P1 => _broken_p1_embedding(T, N, V)))
 end
 
+single_grid(geom::Geometry{T,<:Any,<:Any,<:Any,FEM2D_P2{T,B}};
+            dirichlet_nodes::Dict{Symbol,Vector{Tuple{Int,Int}}} =
+                Dict(:dirichlet => find_boundary(geom))) where {T,B} =
+    _single_grid_fem(geom, dirichlet_nodes;
+        riders = Dict(:broken_P1 => _broken_p1_embedding(T, size(geom.x, 2), size(geom.x, 1))))
+
 # ============================================================================
 # geometric_mg(::Geometry{FEM2D_P2}, L) — reference-triangle subdivision.
 # ============================================================================

@@ -74,6 +74,14 @@ amg(geom::Geometry{T,<:Any,<:Any,<:Any,SPECTRAL2D{T}}) where {T} =
 geometric_mg(geom::Geometry{T,<:Any,<:Any,<:Any,SPECTRAL2D{T}}, L::Int) where {T} =
     _spectral2d_mg(T, geom.discretization.n)
 
+# single_grid(::Geometry{SPECTRAL2D}): the fine level of the spectral hierarchy only,
+# as the Kronecker square of the 1D fine level (as in `_spectral2d_mg`).
+function single_grid(geom::Geometry{T,<:Any,<:Any,<:Any,SPECTRAL2D{T}}) where {T}
+    _, _, M, CI, U = _spectral1d_level(T, geom.discretization.n)
+    MultiGrid(geom, Dict{Symbol,Vector{Matrix{T}}}(
+        :dirichlet => [kron(CI, CI)], :full => [kron(M, M)], :uniform => [kron(U, U)]))
+end
+
 
 function _spectral2d_coefficients(
         MM::Geometry{T,Array{T,3},Vector{T},<:Any,SPECTRAL2D{T}},

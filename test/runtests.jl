@@ -99,6 +99,12 @@ include("test_tensorfem.jl")
 # Include Zoo test-problem smoke tests
 include("test_zoo.jl")
 
+# pd_solve (predictor-corrector on the finest grid) against mgb_solve
+include("test_pd.jl")
+
+# single_grid: the degenerate one-level MultiGrid used with pd_solve
+include("test_single_grid.jl")
+
 # Include JuMP front-end cross-validation tests (JuMP is a test-only dependency)
 include("test_jump.jl")
 

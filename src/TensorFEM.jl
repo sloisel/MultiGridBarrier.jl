@@ -795,6 +795,11 @@ function amg(geom::Geometry{T,<:Any,<:Any,<:Any,TensorFEM{d,E,T}};
         refine_full, sizes_full, L_full, K_amg_full, build_dirichlet)
 end
 
+single_grid(geom::Geometry{T,<:Any,<:Any,<:Any,TensorFEM{d,E,T}};
+            dirichlet_nodes::Dict{Symbol,Vector{Tuple{Int,Int}}} =
+                Dict(:dirichlet => find_boundary(geom))) where {T,d,E} =
+    _single_grid_fem(geom, dirichlet_nodes)
+
 # ============================================================================
 # geometric_mg (dimension-generic geometric subdivision, structured BlockDiag)
 # ============================================================================

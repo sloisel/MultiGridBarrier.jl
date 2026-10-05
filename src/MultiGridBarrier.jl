@@ -55,7 +55,8 @@ The lower-level `native_to_cuda` / `cuda_to_native` converters remain available.
 ## See also
 - Mesh constructors: `fem1d`, `fem2d`, `fem2d_P1`, `fem2d_P2`, `fem3d`, `spectral1d`, `spectral2d`;
   `tensor_dofmap` (+ the `t=` keyword) for slit-domain / glued-manifold connectivity.
-- Hierarchy: `amg`, `subdivide` (and the legacy `geometric_mg`).
+- Hierarchy: `amg`, `subdivide`, `single_grid` (one level, for `pd_solve`), and the legacy
+  `geometric_mg`.
 - Solvers: `mgb_solve`, `parabolic_solve`.
 - Convex: `convex_Euclidian_power`, `convex_linear`, `convex_piecewise`, `intersect`.
 - Visualization & sampling: `plot` (via the PyPlot extension: `using MultiGridBarrier, PyPlot`),
@@ -91,6 +92,8 @@ include("amg_prolongators.jl")
 include("fem2d_P2.jl")
 include("fem2d_P1.jl")
 include("TensorFEM.jl")
+include("pd.jl")                         # pd_solve: predictor-corrector on the finest grid
+export pd_solve
 export FEM2D_P1, FEM2D_P2
 export amg_ruge_stuben, amg_smoothed_aggregation, amg_pyamg
 # The `plot`/`savefig` methods live in MultiGridBarrierPyPlotExt and extend

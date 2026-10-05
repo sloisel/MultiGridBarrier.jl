@@ -144,6 +144,50 @@ EuclidianPowerBarrierHess(::Val{NZ}, ::Val{NZM1}, idx::IDX, ch::CoreHess) where 
     return _scatter_hessian(b.idx, H_idx, Val(N))
 end
 
+@doc raw"""
+    EuclidianPowerBarrierD3{NZ,NZM1,IDX}
+
+GPU-compatible functor for the directional third derivative ``\nabla^3F(y)[d,d]`` (a vector:
+the third derivative contracted twice with `d`), used by the second-order corrections of
+[`pd_solve`](@ref). With ``z = (q, s) = Ay + b``, ``D = s^{2/p} - |q|^2`` and
+``F = -\log D - \mu\log s``,
+```math
+\nabla^3F[d,d] = -\frac{\nabla^3D[d,d]}{D} + \frac{2(\nabla D\cdot d)\,\nabla^2D\,d + (d^T\nabla^2D\,d)\,\nabla D}{D^2}
+                 - \frac{2(\nabla D\cdot d)^2\,\nabla D}{D^3} - \frac{2\mu d_s^2}{s^3}\,e_s ,
+```
+mapped back to `y` by ``A^T``. It costs ``O(n)`` operations and never forms the tensor.
+"""
+struct EuclidianPowerBarrierD3{NZ,NZM1,IDX}
+    idx::IDX
+end
+
+EuclidianPowerBarrierD3(::Val{NZ}, ::Val{NZM1}, idx::IDX) where {NZ,NZM1,IDX} =
+    EuclidianPowerBarrierD3{NZ,NZM1,IDX}(idx)
+
+@inline function (b::EuclidianPowerBarrierD3{NZ,NZM1,IDX})(
+        A_row::SVector{NZ2,TT}, b_row::SVector{NZ,TT},
+        p_val, mu_val, y::SVector{N,TT}, d::SVector{N,TT}) where {NZ,NZ2,NZM1,N,TT,IDX}
+    Ax = reshape(A_row, Size(NZ, NZ))
+    p0 = TT(p_val)
+    μ = TT(mu_val)
+    q, s = _ep_get_z_and_parts(Ax, b_row, b.idx, y, Val(NZM1))
+    dq, ds = _ep_get_z_and_parts(Ax, zero(b_row), b.idx, d, Val(NZM1))   # the direction A d
+    α = TT(2) / p0
+    D = _safe_pow(s, α) - normsquared(q)
+    a1 = α * _safe_pow(s, α - one(TT))                                    # ∂D/∂s
+    a2 = α * (α - one(TT)) * _safe_pow(s, α - TT(2))                       # ∂²D/∂s²
+    a3 = α * (α - one(TT)) * (α - TT(2)) * _safe_pow(s, α - TT(3))         # ∂³D/∂s³
+    Dd = -TT(2) * dot(q, dq) + a1 * ds                                     # ∇D·d
+    dDd = -TT(2) * normsquared(dq) + a2 * ds * ds                          # dᵀ∇²D d
+    iD = one(TT) / D
+    iD2 = iD * iD
+    c1 = dDd * iD2 - TT(2) * Dd * Dd * iD2 * iD                            # coefficient of ∇D
+    v_q = (TT(2) * Dd * iD2) .* (-TT(2) .* dq) .+ c1 .* (-TT(2) .* q)
+    v_s = -a3 * ds * ds * iD + TT(2) * Dd * iD2 * (a2 * ds) + c1 * a1 -
+          TT(2) * μ * ds * ds / (s * s * s)
+    return _scatter_gradient(b.idx, Ax' * push(v_q, v_s), Val(N))
+end
+
 """
     EuclidianPowerCobarrier{NZ,NZM1,IDX}
 
@@ -438,16 +482,21 @@ function convex_Euclidian_power(::Type{T}=Float64;
     barrier_f0 = EuclidianPowerBarrier(nz_val, nz_m1_val, idx)
     barrier_f1 = EuclidianPowerBarrierGrad(nz_val, nz_m1_val, idx, core_grad)
     barrier_f2 = EuclidianPowerBarrierHess(nz_val, nz_m1_val, idx, core_hess)
+    barrier_f3 = EuclidianPowerBarrierD3(nz_val, nz_m1_val, idx)
     cobarrier_f0 = EuclidianPowerCobarrier(nz_val, nz_m1_val, idx)
     cobarrier_f1 = EuclidianPowerCobarrierGrad(nz_val, nz_m1_val, idx, core_grad)
     cobarrier_f2 = EuclidianPowerCobarrierHess(nz_val, nz_m1_val, idx, core_hess)
     slack_f = EuclidianPowerSlack(nz_val, nz_m1_val, idx)
 
     return Convex{T}(
-        (barrier_f0, barrier_f1, barrier_f2),
+        (barrier_f0, barrier_f1, barrier_f2, barrier_f3),
         (cobarrier_f0, cobarrier_f1, cobarrier_f2),
         slack_f,
         (A_grid, b_grid, p_grid, mu_grid),  # args tuple - includes pre-computed μ values
-        input_spec
+        input_spec,
+        # Conic barrier parameter (pd_solve): F(y/t) - ν log t with ν = 2 + μ + 1/p is the
+        # power-cone barrier of exponent 1/p plus (μ - 1 + 1/p)(-log s), a convex,
+        # logarithmically homogeneous barrier whose slice t = 1 is the barrier above.
+        T(2) .+ mu_grid .+ one(T) ./ p_grid
     )
 end

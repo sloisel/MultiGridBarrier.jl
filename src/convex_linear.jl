@@ -155,6 +155,20 @@ function convex_linear(::Type{T}=Float64;
         _scatter_hessian(idx, H_idx, Val(N))
     end
 
+    # Directional third derivative ∇³F(y)[d, d] = −2 Aᵀ((Ad)² ./ r³), r = A y + b (pd_solve)
+    function barrier_f3_l(A_row, b_row, y::SVector{N,TT}, d::SVector{N,TT}) where {N,TT}
+        yidx = y[idx]
+        didx = d[idx]
+        Ax_flat = SVector(A_row)
+        bx = SVector(b_row)
+        nc = length(bx)
+        ni = length(yidx)
+        Ax = SMatrix{nc,ni,TT}(Ax_flat)
+        Fval = Ax * yidx .+ bx
+        Ad = Ax * didx
+        _scatter_gradient(idx, -TT(2) .* (Ax' * (Ad .* Ad ./ (Fval .* Fval .* Fval))), Val(N))
+    end
+
     # Cobarrier functions receive row data via broadcasting: (A_row, b_row, yhat)
     function cobarrier_f0_l(A_row, b_row, yhat::SVector{NP1,TT}) where {NP1,TT}
         y = pop(yhat)
@@ -214,11 +228,12 @@ function convex_linear(::Type{T}=Float64;
     end
 
     return Convex{T}(
-        (barrier_f0_l, barrier_f1_l, barrier_f2_l),
+        (barrier_f0_l, barrier_f1_l, barrier_f2_l, barrier_f3_l),
         (cobarrier_f0_l, cobarrier_f1_l, cobarrier_f2_l),
         slack_l,
         (A_grid, b_grid),  # args tuple - splatted to map_rows_gpu
-        input_spec
+        input_spec,
+        T(ncb)             # conic barrier parameter: one -log per constraint row
     )
 end
 

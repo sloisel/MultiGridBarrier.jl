@@ -125,6 +125,11 @@ function amg(geom::Geometry{T,<:Any,<:Any,<:Any,FEM2D_P1{T}};
         refine_full, sizes_full, L_full, K_amg_full, build_dirichlet)
 end
 
+single_grid(geom::Geometry{T,<:Any,<:Any,<:Any,FEM2D_P1{T}};
+            dirichlet_nodes::Dict{Symbol,Vector{Tuple{Int,Int}}} =
+                Dict(:dirichlet => find_boundary(geom))) where {T} =
+    _single_grid_fem(geom, dirichlet_nodes)
+
 # ============================================================================
 # geometric_mg(::Geometry{FEM2D_P1}, L)
 # ============================================================================

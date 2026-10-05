@@ -26,11 +26,17 @@ end
 Container for a convex constraint set used by the MGB solver.
 
 Fields:
-- barrier: (F0, F1, F2) - value, gradient, Hessian functions
+- barrier: (F0, F1, F2) - value, gradient, Hessian functions, optionally followed by F3,
+  the directional third derivative `F3(args_rows..., y, d) = ∇³F(y)[d, d]` (a vector),
+  used by the second-order corrections of [`pd_solve`](@ref)
 - cobarrier: (F0, F1, F2) - with slack for feasibility
 - slack: initial slack function
 - args: tuple of parameter arrays, splatted to map_rows_gpu
 - input_spec: construction-time validation of the number of rows in `D`
+- nu: the barrier parameter ``\nu`` of the conic extension of the barrier, used by
+  [`pd_solve`](@ref): `nothing` (not conic; `mgb_solve` only), a number, or one value per
+  fine node. The barrier ``F`` of the node constraint must be the slice ``t = 1`` of the
+  logarithmically homogeneous cone barrier ``\tilde F(y,t) = F(y/t) - \nu\log t``.
 
 Barrier functions receive `(args_rows..., y)` where args_rows are per-vertex
 parameter data (via broadcasting), and y is the solution SVector.
@@ -77,19 +83,20 @@ function _input_spec(idx, n::Int)
     _AtLeastInputs(maximum(idx))
 end
 
-struct Convex{T, Args<:Tuple, B<:Tuple, CB<:Tuple, S, I<:_ConvexInputSpec}
-    barrier::B      # (F0, F1, F2) - value, gradient, Hessian (any callable)
+struct Convex{T, Args<:Tuple, B<:Tuple, CB<:Tuple, S, I<:_ConvexInputSpec, NU}
+    barrier::B      # (F0, F1, F2[, F3]) - value, gradient, Hessian, optional ∇³F[d,d] (any callable)
     cobarrier::CB   # (F0, F1, F2) - value, gradient, Hessian (any callable)
     slack::S        # slack function (any callable)
     args::Args      # Tuple of parameter arrays for this level
     input_spec::I   # expected input-row layout, checked by assemble
+    nu::NU          # conic barrier parameter (nothing, a number, or per fine node); see pd_solve
 end
 
 # Outer constructor: infer all type parameters
 function Convex{T}(barrier::B, cobarrier::CB, slack::S, args::Args,
-                   input_spec::I) where {T, B<:Tuple, CB<:Tuple, S,
-                                        Args<:Tuple, I<:_ConvexInputSpec}
-    Convex{T, Args, B, CB, S, I}(barrier, cobarrier, slack, args, input_spec)
+                   input_spec::I, nu::NU=nothing) where {T, B<:Tuple, CB<:Tuple, S,
+                                        Args<:Tuple, I<:_ConvexInputSpec, NU}
+    Convex{T, Args, B, CB, S, I, NU}(barrier, cobarrier, slack, args, input_spec, nu)
 end
 Convex{T}(barrier, cobarrier, slack, args) where {T} =
     Convex{T}(barrier, cobarrier, slack, args, _UncheckedInputs())

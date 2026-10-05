@@ -59,6 +59,32 @@ function (b::PiecewiseBarrierF2{N})(all_rows_and_y::Vararg{Any,M}) where {N,M}
     reduce(+, vals)
 end
 
+# Directional third derivative: the callable receives (sel_row, args..., y, d), so each piece
+# gets its own argument rows followed by y and d (positions M-1 and M).
+@generated function _call_piece_d3(f::F, all_rows_y_d::Tuple, ::Val{a}, ::Val{b}) where {F, a, b}
+    M = fieldcount(all_rows_y_d)
+    arg_exprs = [:(all_rows_y_d[$i]) for i in a:b]
+    quote
+        @inline f($(arg_exprs...), all_rows_y_d[$(M - 1)], all_rows_y_d[$M])
+    end
+end
+
+struct PiecewiseBarrierF3{N, BFs, ARGV}
+    barrier_f3s::BFs
+    arg_ranges_val::ARGV
+end
+function (b::PiecewiseBarrierF3{N})(all_rows_y_d::Vararg{Any,M}) where {N,M}
+    sel_row = all_rows_y_d[1]
+    y       = all_rows_y_d[M - 1]
+    NY      = length(y)
+    TT      = eltype(y)
+    vals    = ntuple(Val(N)) do k
+        iszero(sel_row[k]) ? SVector(ntuple(i -> zero(TT), Val(NY))) :
+            _call_piece_d3(b.barrier_f3s[k], all_rows_y_d, b.arg_ranges_val[k]...)
+    end
+    reduce(+, vals)
+end
+
 struct PiecewiseSlack{N, SFs, ARGV}
     slack_fns::SFs
     arg_ranges_val::ARGV
@@ -172,11 +198,23 @@ function convex_piecewise(::Type{T}=Float64;
     cobarrier_f2_l  = PiecewiseBarrierF2{n, typeof(cobarrier_f2s), typeof(arg_ranges_val)}(cobarrier_f2s, arg_ranges_val)
     slack_l         = PiecewiseSlack{n, typeof(slack_fns), typeof(arg_ranges_val)}(slack_fns, arg_ranges_val)
 
+    # The directional third derivative is available only if every piece provides one.
+    barrier_l = if all(q -> length(q.barrier) >= 4, Q)
+        barrier_f3s = ntuple(k -> Q[k].barrier[4], Val(n))
+        (barrier_f0_l, barrier_f1_l, barrier_f2_l,
+         PiecewiseBarrierF3{n, typeof(barrier_f3s), typeof(arg_ranges_val)}(barrier_f3s, arg_ranges_val))
+    else
+        (barrier_f0_l, barrier_f1_l, barrier_f2_l)
+    end
+
     return Convex{T}(
-        (barrier_f0_l, barrier_f1_l, barrier_f2_l),
+        barrier_l,
         (cobarrier_f0_l, cobarrier_f1_l, cobarrier_f2_l),
         slack_l,
         combined_args,  # Combined args tuple - splatted to map_rows_gpu
-        _AllInputSpecs(map(q -> q.input_spec, Q))
+        _AllInputSpecs(map(q -> q.input_spec, Q)),
+        # Conic barrier parameter: the sum over the active pieces (nothing if a piece has none)
+        any(q -> q.nu === nothing, Q) ? nothing :
+            reduce(+, ntuple(k -> select_grid[:, k] .* Q[k].nu, Val(n)))
     )
 end

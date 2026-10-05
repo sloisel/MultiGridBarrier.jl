@@ -60,6 +60,27 @@ function evaluation(xs::AbstractArray{T}, n::Integer) where {T}
 end
 
 # Internal: returns the MultiGrid hierarchy (and the fine-level Chebyshev nodes/operators).
+# One level of the 1D spectral hierarchy with `ln` Chebyshev nodes: quadrature weights,
+# the flat (ln, 1) nodes, the evaluation matrix of the polynomial basis (the `:full`
+# embedding), the zero-trace columns (the `:dirichlet` embedding) and the constant
+# column (the `:uniform` embedding).
+function _spectral1d_level(::Type{T}, ln::Integer) where {T}
+    Q = ClenshawCurtisQuadrature(T,ln)
+    nodes,weights = Q.nodes,Q.weights
+    w = 2 .* weights
+    x = reshape(2 .* nodes .- 1,(length(w),1))   # internal flat (ln, 1) view
+    M = evaluation(x,ln)
+    @assert size(M,1)==size(M,2)
+    CI = M[:,3:end]
+    for k=1:2:size(CI,2)
+        CI[:,k] -= M[:,1]
+    end
+    for k=2:2:size(CI,2)
+        CI[:,k] -= M[:,2]
+    end
+    return w, x, M, CI, ones(T,(size(x,1),1))
+end
+
 function _spectral1d_mg(::Type{T}, n::Integer) where {T}
     L = Int(ceil(log2(n)))
     ls = [min(n,2^k) for k=1:L]
@@ -72,22 +93,8 @@ function _spectral1d_mg(::Type{T}, n::Integer) where {T}
     local w::Vector{T}
     local M::Matrix{T}
     for l=1:L
-        Q = ClenshawCurtisQuadrature(T,ls[l])
-        nodes,weights = Q.nodes,Q.weights
-        w = 2 .* weights
-        x[l] = reshape(2 .* nodes .- 1,(length(w),1))   # internal flat (n_l, 1) view
-        M = evaluation(x[l],ls[l])
-        @assert size(M,1)==size(M,2)
-        CI = M[:,3:end]
-        for k=1:2:size(CI,2)
-            CI[:,k] -= M[:,1]
-        end
-        for k=2:2:size(CI,2)
-            CI[:,k] -= M[:,2]
-        end
-        dirichlet[l] = CI
+        w, x[l], M, dirichlet[l], uniform[l] = _spectral1d_level(T, ls[l])
         full[l] = M
-        uniform[l] = ones(T,(size(x[l],1),1))
     end
     D0 = derivative(T,ls[L])
     @assert size(D0,1)==size(D0,2)
@@ -132,6 +139,12 @@ find_boundary(geom::Geometry{T,<:Any,<:Any,<:Any,SPECTRAL1D{T}}) where {T} =
 # amg(::Geometry{SPECTRAL1D}) -> MultiGrid
 amg(geom::Geometry{T,<:Any,<:Any,<:Any,SPECTRAL1D{T}}) where {T} =
     _spectral1d_mg(T, geom.discretization.n)
+
+# single_grid(::Geometry{SPECTRAL1D}): the fine level of the spectral hierarchy only.
+function single_grid(geom::Geometry{T,<:Any,<:Any,<:Any,SPECTRAL1D{T}}) where {T}
+    _, _, M, CI, U = _spectral1d_level(T, geom.discretization.n)
+    MultiGrid(geom, Dict{Symbol,Vector{Matrix{T}}}(:dirichlet => [CI], :full => [M], :uniform => [U]))
+end
 
 # Spectral has no meaningful geometric subdivision distinct from amg, so geometric_mg
 # returns the same hierarchy.

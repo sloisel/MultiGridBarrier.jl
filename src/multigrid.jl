@@ -355,6 +355,55 @@ See also [`find_boundary`](@ref), [`geometric_mg`](@ref), [`subdivide`](@ref).
 """
 function amg end
 
+"""
+    single_grid(geom::Geometry; dirichlet_nodes=Dict(:dirichlet => find_boundary(geom))) -> MultiGrid   # FEM
+    single_grid(geom::Geometry) -> MultiGrid                                                          # spectral
+
+Wrap `geom` in a degenerate, one-level `MultiGrid`: each subspace (`:full`, `:uniform`,
+the Dirichlet subspaces, and `:broken_P1` on `FEM2D_P2`) is represented only by its
+embedding into the fine nodal space. No coarsening is done and no AMG package is called,
+so this costs essentially nothing beyond the geometry itself.
+
+Use it with [`pd_solve`](@ref), which works on the finest grid only and never reads the
+coarse levels of a hierarchy:
+```julia
+sol = pd_solve(assemble(single_grid(subdivide(fem2d(; k = 2), 6)); p = 1.5))
+```
+`mgb_solve` also accepts it, and then runs the barrier method on the single fine grid
+without multigrid acceleration, which is much slower than with [`amg`](@ref).
+
+`dirichlet_nodes` has the same meaning as for [`amg`](@ref). The spectral
+discretizations take no keyword arguments.
+"""
+function single_grid end
+
+# The one-level `MultiGrid` of a FEM geometry. The fine-level embedding of each subspace
+# is exactly the last level of the corresponding `amg` hierarchy: the identity for
+# `:full`, the constant column for `:uniform`, the continuous zero-trace embedding for
+# each Dirichlet subspace, and the given matrix for each discretization-specific rider
+# (e.g. `FEM2D_P2`'s `:broken_P1`).
+function _single_grid_fem(geom::Geometry{T},
+        dirichlet_nodes::Dict{Symbol,Vector{Tuple{Int,Int}}};
+        riders::Dict{Symbol,SparseMatrixCSC{T,Int}} = Dict{Symbol,SparseMatrixCSC{T,Int}}()) where {T}
+    V = size(geom.x, 1); N = size(geom.x, 2); n_doubled = V * N
+    labels = vec(geom.t); n_unique = maximum(labels)
+    E = SparseMatrixCSC{T,Int}
+    subspaces = Dict{Symbol,Vector{E}}(
+        :full    => [sparse(one(T) * I, n_doubled, n_doubled)],
+        :uniform => [sparse(ones(T, n_doubled, 1))])
+    for (sym, emb) in riders
+        subspaces[sym] = [emb]
+    end
+    for (sym, nodes) in dirichlet_nodes
+        haskey(subspaces, sym) &&
+            throw(ArgumentError("dirichlet_nodes key :$sym is reserved; choose another symbol"))
+        dirichlet_set = Set{Int}(labels[r] for r in _pairs_to_linear(nodes, V))
+        subspaces[sym] = [_p2_continuous_subspace(labels, n_unique, dirichlet_set, T)]
+    end
+    # One level: the "refinement" to the fine grid is the identity, shared by every subspace.
+    MultiGrid(geom, subspaces, [sparse(one(T) * I, n_doubled, n_doubled)])
+end
+
 # Assemble the `MultiGrid` subspace/refine dicts shared by every FEM
 # `amg` method. The reserved `:full` (all-corners Neumann) hierarchy is always
 # built; `:uniform` (global constants) aliases `:full`'s refine chain — it assembles

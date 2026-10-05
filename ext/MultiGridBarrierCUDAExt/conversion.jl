@@ -114,7 +114,7 @@ _geometry_to_cuda(ctx::_Memo, g::Geometry{T,<:CuArray}) where {T} = g  # idempot
 # must move to the GPU when the enclosing `MGBProblem` does; the barrier /
 # cobarrier / slack functors are isbits and travel unchanged.
 _convex_to_cuda(ctx::_Memo, q::Convex{T}) where {T} =
-    Convex{T}(q.barrier, q.cobarrier, q.slack, _cu(ctx, q.args), q.input_spec)
+    Convex{T}(q.barrier, q.cobarrier, q.slack, _cu(ctx, q.args), q.input_spec, q.nu)
 
 # --- AMG / MGBProblem ----------------------------------------------------------
 

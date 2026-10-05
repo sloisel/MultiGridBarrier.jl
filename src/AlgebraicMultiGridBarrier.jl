@@ -1,4 +1,4 @@
-export mgb_solve, amg, geometric_mg, subdivide, MultiGrid,
+export mgb_solve, amg, single_grid, geometric_mg, subdivide, MultiGrid,
        Geometry, Convex, convex_linear, convex_Euclidian_power, convex_piecewise,
        MGBConvergenceFailure, linesearch_illinois, linesearch_backtracking,
        stopping_exact, stopping_inexact, interpolate, intersect,
