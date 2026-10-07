@@ -1,10 +1,12 @@
 # JuMP front-end cross-validation. Rebuilds all six Zoo problems (2D, default
 # parameters) through the JuMP modeling extension and compares component-wise
 # against the classical constructors `mgb_solve(Zoo.<problem>(amg(geom)))` on the
-# same geometry. The discrete problems are identical up to D-row / barrier-piece
-# ordering, so solutions must agree to solver tolerance (empirically bit-identical,
-# or one ulp). A final testset exercises region-restricted cones (On),
-# convex_piecewise lowering, and the feasibility phase.
+# same geometry (with the "solver" attribute set to :mgb, since these testsets
+# check the lowering). The discrete problems are identical up to D-row /
+# barrier-piece ordering, so solutions must agree to solver tolerance (empirically
+# bit-identical, or one ulp). Other testsets exercise region-restricted cones (On),
+# convex_piecewise lowering, the feasibility phase, the duals under both solvers,
+# and the default solver, pd_solve on the single grid.
 #
 # `using JuMP` loads MultiGridBarrierJuMPExt automatically; MGBModel, Coef, On,
 # EpiPower, deriv, integral, set_start, mgb_solution come from MultiGridBarrier.
@@ -15,6 +17,7 @@ using MultiGridBarrier, JuMP, LinearAlgebra, Test
 const _JUMP_MATCH_TOL = 1e-8
 
 _quiet!(m) = set_silent(m)
+_classic!(m) = (set_silent(m); set_attribute(m, "solver", :mgb))   # the mgb_solve pipeline
 _maxdiff(ref, cols...) =
     maximum(maximum(abs.(value(v) .- ref.z[:, i])) for (i, v) in enumerate(cols))
 
@@ -25,7 +28,7 @@ _maxdiff(ref, cols...) =
 
     @testset "p_harmonic" begin
         g1 = x -> x[1] * x[2]
-        m = MGBModel(geom); _quiet!(m)
+        m = MGBModel(geom); _classic!(m)
         @variable(m, u1); @variable(m, u2); @variable(m, s, Broken())
         set_start(u1, g1); set_start(u2, 0.0); set_start(s, 100.0)
         @constraint(m, u1 == Coef(m, g1), On(bd))
@@ -48,7 +51,7 @@ _maxdiff(ref, cols...) =
     @testset "minimal_surface" begin
         # constant row inside the cone: s ≥ ‖(∇u, 1)‖ (square zero-padding path)
         gu = x -> 0.5 * (x[1]^2 - x[2]^2)
-        m = MGBModel(geom); _quiet!(m)
+        m = MGBModel(geom); _classic!(m)
         @variable(m, u); @variable(m, s, Broken())
         set_start(u, gu); set_start(s, 10.0)
         @constraint(m, u == Coef(m, gu), On(bd))
@@ -65,7 +68,7 @@ _maxdiff(ref, cols...) =
     @testset "norton_hoff" begin
         # expression rows and nc < ni zero-row padding
         g1 = x -> x[1] * x[2]
-        m = MGBModel(geom); _quiet!(m)
+        m = MGBModel(geom); _classic!(m)
         @variable(m, u1); @variable(m, u2); @variable(m, s, Broken())
         set_start(u1, g1); set_start(u2, 0.0); set_start(s, 100.0)
         @constraint(m, u1 == Coef(m, g1), On(bd))
@@ -86,7 +89,7 @@ _maxdiff(ref, cols...) =
     @testset "rof" begin
         # spatial data inside a cone: r ≥ (u - f_data)²
         fdata = x -> 0.5 * tanh(5 * x[1])
-        m = MGBModel(geom); _quiet!(m)
+        m = MGBModel(geom); _classic!(m)
         @variable(m, u); @variable(m, s, Broken()); @variable(m, r, Broken())
         set_start(u, fdata); set_start(s, 10.0); set_start(r, 10.0)
         fd = Coef(m, fdata)
@@ -104,7 +107,7 @@ _maxdiff(ref, cols...) =
 
     @testset "two_sided_obstacle" begin
         # global scalar bounds with Number right-hand sides
-        m = MGBModel(geom); _quiet!(m)
+        m = MGBModel(geom); _classic!(m)
         @variable(m, u); @variable(m, s, Broken())
         set_start(u, 0.0); set_start(s, 10.0)
         @constraint(m, u == Coef(m, 0.0), On(bd))
@@ -118,7 +121,7 @@ _maxdiff(ref, cols...) =
     end
 
     @testset "elastoplastic_torsion" begin
-        m = MGBModel(geom); _quiet!(m)
+        m = MGBModel(geom); _classic!(m)
         @variable(m, u); @variable(m, s, Broken())
         set_start(u, 0.0); set_start(s, 0.5)
         @constraint(m, u == Coef(m, 0.0), On(bd))
@@ -163,8 +166,8 @@ _maxdiff(ref, cols...) =
         left = [(v, e) for e in 1:Nn for v in 1:Vn if geom3.x[v, e, 1] < 0]
         mask = reshape(geom3.x, :, 2)[:, 1] .< 0
 
-        function obstacle(region::On)
-            m = MGBModel(geom3); _quiet!(m)
+        function obstacle(region::On, solver::Symbol)
+            m = MGBModel(geom3); _quiet!(m); set_attribute(m, "solver", solver)
             @variable(m, u); @variable(m, s, Broken())
             set_start(s, 100.0)
             @constraint(m, u == Coef(m, 0.0), On(find_boundary(geom3)))
@@ -174,7 +177,7 @@ _maxdiff(ref, cols...) =
             optimize!(m)
             m, u
         end
-        m, u = obstacle(On(left))
+        m, u = obstacle(On(left), :mgb)
         @test termination_status(m) == JuMP.MOI.OPTIMAL
         @test mgb_solution(m).SOL_feasibility !== nothing   # phase 1 ran
         phi = value(Coef(m, x -> 0.25 - x[1]^2 - x[2]^2))
@@ -186,17 +189,27 @@ _maxdiff(ref, cols...) =
 
         # On(geom, mask) is eager sugar for the same node set
         @test On(geom3, mask).pairs == On(left).pairs
-        m2, u2 = obstacle(On(geom3, mask))
+        m2, u2 = obstacle(On(geom3, mask), :mgb)
         @test value(u2) == zu
         @test_throws ArgumentError On(geom3, trues(5))
+
+        # the default solver handles the infeasible start by its per-node phase I
+        mp, up = obstacle(On(left), :pd)
+        @test termination_status(mp) == JuMP.MOI.OPTIMAL
+        @test mgb_solution(mp).SOL_main.start === :interior
+        @test occursin("infeasible start", JuMP.raw_status(mp))
+        zp = value(up)
+        @test minimum(zp[mask] .- phi[mask]) > -1e-8
+        @test maximum(abs.(zp .- zu)) < 1e-5
     end
 
-    @testset "infeasible model reports MOI.INFEASIBLE" begin
-        # u ≥ 1 and u ≤ 0 simultaneously: the feasibility phase certifies
-        # infeasibility (interior phase-I minimizer with positive violation),
-        # which must surface as an idiomatic MOI termination status with the
-        # solver's diagnostic preserved in raw_status.
-        mi = MGBModel(geom); _quiet!(mi)
+    @testset "infeasible model reports MOI.INFEASIBLE ($solver)" for solver in (:pd, :mgb)
+        # u ≥ 1 and u ≤ 0 simultaneously: mgb_solve's feasibility phase certifies
+        # infeasibility (interior phase-I minimizer with positive violation), and
+        # pd_solve's per-node phase I finds no interior point; both must surface
+        # as an idiomatic MOI termination status with the solver's diagnostic
+        # preserved in raw_status.
+        mi = MGBModel(geom); _quiet!(mi); set_attribute(mi, "solver", solver)
         @variable(mi, u)
         @constraint(mi, u == Coef(mi, 0.0), On(bd))
         @constraint(mi, u >= Coef(mi, 1.0))
@@ -402,7 +415,7 @@ _maxdiff(ref, cols...) =
         # either side, /); algebraically it is 0.5u + s, i.e. the package's
         # default p-Laplacian, so the solve must match the classical reference.
         g1 = x -> x[1]^2 + x[2]^2
-        m = MGBModel(geom); _quiet!(m)
+        m = MGBModel(geom); _classic!(m)
         @variable(m, u); @variable(m, s, Broken())
         set_start(u, g1)
         JuMP.set_start_value(s, 100.0)           # JuMP-native start API delegates
@@ -453,6 +466,7 @@ _maxdiff(ref, cols...) =
         @constraint(mq, uq == Coef(mq, gms), On(bd))
         @constraint(mq, [deriv(uq, :dx); deriv(uq, :dy); 1.0; sq] in EpiPower(1.0))
         @objective(mq, Min, 2.0 * integral(sq) - integral(sq))
+        set_attribute(mq, "solver", :mgb)
         optimize!(mq)
         @test termination_status(mq) == JuMP.MOI.OPTIMAL
         ref = mgb_solve(Zoo.minimal_surface(mg_ref); verbose = false)
@@ -615,7 +629,8 @@ _maxdiff(ref, cols...) =
         @test value(fdc) != vv
     end
 
-    @testset "duals" begin
+    @testset "duals ($solver)" for solver in (:pd, :mgb)
+        _q!(m) = (set_silent(m); set_attribute(m, "solver", solver))
         xf = reshape(geom.x, :, 2)
         n = size(xf, 1)
         wnz = .!iszero.(geom.w)
@@ -626,7 +641,7 @@ _maxdiff(ref, cols...) =
         # The KKT is w·c = w·μ node by node, so the dual density is EXACTLY c
         # on the central path — this pins the whole 1/(t·m·w·s) normalization.
         phi = x -> x[2]
-        mA = MGBModel(geom); _quiet!(mA)
+        mA = MGBModel(geom); _q!(mA)
         @variable(mA, uA, Broken(), start = 10.0)
         crA = @constraint(mA, uA >= phi)
         @objective(mA, Min, integral(cfun * uA))
@@ -642,7 +657,7 @@ _maxdiff(ref, cols...) =
         @test_throws JuMP.MOI.ResultIndexBoundsError dual(crA; result = 2)
 
         # (2) LessThan: u ≤ φ with cost -c·u binds from below; MOI dual ≤ 0
-        mB = MGBModel(geom); _quiet!(mB)
+        mB = MGBModel(geom); _q!(mB)
         @variable(mB, uB, Broken(), start = -10.0)
         crB = @constraint(mB, uB <= phi)
         @objective(mB, Min, integral(-(cfun * uB)))
@@ -652,7 +667,7 @@ _maxdiff(ref, cols...) =
         @test all(μB .<= 0)
 
         # (3) interval with the lower side active: dual = μ_lo - μ_hi ≈ +c
-        mC = MGBModel(geom); _quiet!(mC)
+        mC = MGBModel(geom); _q!(mC)
         @variable(mC, uC, Broken(), start = 0.0)
         crC = @constraint(mC, -5.0 <= uC <= 5.0)
         @objective(mC, Min, integral(cfun * uC))
@@ -662,7 +677,7 @@ _maxdiff(ref, cols...) =
 
         # (4) vector Nonnegatives: two crossing obstacles; the multipliers
         # split by activity but sum to c pointwise; shape is n × rows
-        mV = MGBModel(geom); _quiet!(mV)
+        mV = MGBModel(geom); _q!(mV)
         @variable(mV, uV, Broken(), start = 10.0)
         crV = @constraint(mV, [uV, uV] >= [Coef(mV, x -> x[1]), Coef(mV, x -> -x[1])])
         @objective(mV, Min, integral(cfun * uV))
@@ -674,7 +689,7 @@ _maxdiff(ref, cols...) =
 
         # (5) EpiPower: min ∫s s.t. s ≥ (u-f)² has epigraph multiplier ≈ 1
         fdat = x -> 0.25 * x[1]
-        mE = MGBModel(geom); _quiet!(mE)
+        mE = MGBModel(geom); _q!(mE)
         @variable(mE, uE, Broken(), start = fdat)
         @variable(mE, sE, Broken(), start = 10.0)
         crE = @constraint(mE, [uE - fdat; sE] in EpiPower(2.0))
@@ -687,7 +702,7 @@ _maxdiff(ref, cols...) =
         # (6) region-restricted obstacle: dual vanishes off the region and is
         # ≈ c on it (a global floor keeps the off-region part bounded)
         left = xf[:, 1] .< 0
-        mR = MGBModel(geom); _quiet!(mR)
+        mR = MGBModel(geom); _q!(mR)
         @variable(mR, uR, Broken(), start = 10.0)
         crR = @constraint(mR, uR >= phi, On(geom, left))
         crF = @constraint(mR, uR >= -10.0)
@@ -702,7 +717,7 @@ _maxdiff(ref, cols...) =
         # divergence identity makes the total boundary reaction equal the
         # total load exactly (derivative operators kill constants), up to the
         # free-node stationarity residual
-        mM = MGBModel(geom); _quiet!(mM)
+        mM = MGBModel(geom); _q!(mM)
         @variable(mM, uM); @variable(mM, sM, Broken(), start = 100.0)
         crM = @constraint(mM, uM == 0.0, On(bd))
         @constraint(mM, [deriv(uM, :dx); deriv(uM, :dy); sM] in EpiPower(2.0))
@@ -715,7 +730,7 @@ _maxdiff(ref, cols...) =
         @test isapprox(sum(λ), -sum(geom.w); rtol = 1e-3)
 
         # duals require a solve
-        mZ = MGBModel(geom); _quiet!(mZ)
+        mZ = MGBModel(geom); _q!(mZ)
         @variable(mZ, uZ, Broken())
         crZ = @constraint(mZ, uZ >= 0.0)
         @test_throws JuMP.OptimizeNotCalled dual(crZ)
@@ -769,7 +784,7 @@ _maxdiff(ref, cols...) =
         gs = spectral2d(n = 8)
         bs = find_boundary(gs)
         g2 = x -> x[1]^2 + x[2]^2
-        ms = MGBModel(gs); _quiet!(ms)
+        ms = MGBModel(gs); _classic!(ms)
         @variable(ms, us); @variable(ms, ss, Broken())
         set_start(us, g2); set_start(ss, 100.0)
         @constraint(ms, us == Coef(ms, g2), On(bs))
@@ -781,7 +796,7 @@ _maxdiff(ref, cols...) =
 
         # 1D, with the same data given explicitly on both sides
         g1d = spectral1d(n = 8)
-        m1 = MGBModel(g1d); _quiet!(m1)
+        m1 = MGBModel(g1d); _classic!(m1)
         @variable(m1, w); @variable(m1, r, Broken())
         set_start(w, x -> x[1]^2); set_start(r, 100.0)
         @constraint(m1, w == Coef(m1, x -> x[1]^2), On(find_boundary(g1d)))
@@ -791,6 +806,17 @@ _maxdiff(ref, cols...) =
         ref1 = mgb_solve(assemble(amg(g1d); p = 1.5,
             f = x -> (0.5, 0.0, 1.0), g = x -> (x[1]^2, 100.0)); verbose = false)
         @test maximum(abs.(value(w) .- ref1.z[:, 1])) < _JUMP_MATCH_TOL
+
+        # the default solver on a spectral geometry runs on single_grid(gs)
+        mps = MGBModel(gs); _quiet!(mps)
+        @variable(mps, ups); @variable(mps, sps, Broken())
+        set_start(ups, g2); set_start(sps, 100.0)
+        @constraint(mps, ups == Coef(mps, g2), On(bs))
+        @constraint(mps, [deriv(ups, :dx); deriv(ups, :dy); sps] in EpiPower(1.5))
+        @objective(mps, Min, integral(Coef(mps, 0.5) * ups + sps))
+        optimize!(mps)
+        refp = pd_solve(assemble(single_grid(gs); p = 1.5); verbose = false)
+        @test maximum(abs.(value(ups) .- refp.z[:, 1])) < 1e-10
 
         # partial-boundary Dirichlet is rejected with the truncation
         # explanation, and so is the prolongator attribute
@@ -807,12 +833,12 @@ _maxdiff(ref, cols...) =
         @test_throws ArgumentError optimize!(mpb)
     end
 
-    @testset "convergence failure surfaces as ITERATION_LIMIT" begin
-        # maxit too small for the barrier to reach its target t: optimize! must
-        # catch MGBConvergenceFailure, map its :iteration_limit code to the
-        # matching MOI status, and refuse to hand out values.
+    @testset "convergence failure surfaces as ITERATION_LIMIT ($solver)" for solver in (:pd, :mgb)
+        # maxit too small for the solver to converge: optimize! must catch
+        # MGBConvergenceFailure, map its :iteration_limit code to the matching
+        # MOI status, and refuse to hand out values.
         g1 = x -> x[1]^2 + x[2]^2
-        mf = MGBModel(geom); _quiet!(mf)
+        mf = MGBModel(geom); _quiet!(mf); set_attribute(mf, "solver", solver)
         set_attribute(mf, "maxit", 2)
         @variable(mf, u); @variable(mf, s, Broken())
         set_start(u, g1); set_start(s, 100.0)
@@ -827,5 +853,61 @@ _maxdiff(ref, cols...) =
         @test_throws ArgumentError objective_value(mf)
         @test_throws ArgumentError mgb_solution(mf)
         @test_throws ArgumentError solver_log(mf)
+    end
+
+    @testset "solver selection" begin
+        # The default solver is pd_solve on the single grid; :mgb selects mgb_solve
+        # on the AMG hierarchy; "prolongator" makes pd_solve run its initial
+        # centering through the AMG hierarchy.
+        g1 = x -> x[1] * x[2]
+        function pharm(solver, prolongator = nothing)
+            m = MGBModel(geom); _quiet!(m)
+            solver === nothing || set_attribute(m, "solver", solver)
+            prolongator === nothing || set_attribute(m, "prolongator", prolongator)
+            @variable(m, u1); @variable(m, u2); @variable(m, s, Broken())
+            set_start(u1, g1); set_start(u2, 0.0); set_start(s, 100.0)
+            @constraint(m, u1 == Coef(m, g1), On(bd))
+            @constraint(m, u2 == Coef(m, 0.0), On(bd))
+            @constraint(m, [deriv(u1, :dx); deriv(u1, :dy);
+                            deriv(u2, :dx); deriv(u2, :dy); s] in EpiPower(1.5))
+            @objective(m, Min, integral(Coef(m, 0.5) * u1 + Coef(m, 0.5) * u2 + s))
+            optimize!(m)
+            m, (u1, u2, s)
+        end
+        mp, vp = pharm(nothing)
+        @test get_attribute(mp, "solver") === nothing          # unset: the default applies
+        @test termination_status(mp) == JuMP.MOI.OPTIMAL
+        @test occursin("pd_solve converged", JuMP.raw_status(mp))
+        @test occursin("pd_solve", sprint(show, solution_summary(mp)))
+        sp = mgb_solution(mp).SOL_main
+        @test sp.certified
+        @test length(sp.centering_levels) == 1                 # single grid
+        # the same discrete problem as the classical pd_solve on single_grid
+        ref = pd_solve(Zoo.p_harmonic(single_grid(geom)); verbose = false)
+        @test _maxdiff(ref, vp...) < 1e-10
+        # :mgb agrees to solver tolerance
+        mm, vm = pharm(:mgb)
+        @test occursin("mgb_solve converged", JuMP.raw_status(mm))
+        @test occursin("mgb_solve", sprint(show, solution_summary(mm)))
+        @test abs(objective_value(mp) - objective_value(mm)) <= 1e-7 * abs(objective_value(mm))
+        @test maximum(abs.(value(vp[1]) .- value(vm[1]))) < 1e-6
+        # "prolongator" with the default solver: the centering sweeps the hierarchy
+        mh, _ = pharm(nothing, MultiGridBarrier.amg_ruge_stuben(max_coarse = 2))
+        @test termination_status(mh) == JuMP.MOI.OPTIMAL
+        @test length(mgb_solution(mh).SOL_main.centering_levels) > 1
+        # attribute validation: the solver value, and options of the other solver
+        mx = MGBModel(geom); _quiet!(mx)
+        @test_throws ArgumentError set_attribute(mx, "solver", :simplex)
+        set_attribute(mx, "kappa", 10.0)                      # an mgb_solve option ...
+        @variable(mx, ux); @variable(mx, sx, Broken()); set_start(sx, 100.0)
+        @constraint(mx, ux == Coef(mx, 0.0), On(bd))
+        @constraint(mx, [deriv(ux, :dx); deriv(ux, :dy); sx] in EpiPower(2.0))
+        @objective(mx, Min, integral(1.0 * sx))
+        @test_throws ArgumentError optimize!(mx)              # ... rejected under :pd
+        set_attribute(mx, "solver", :mgb)
+        optimize!(mx)                                          # ... accepted under :mgb
+        @test termination_status(mx) == JuMP.MOI.OPTIMAL
+        set_attribute(mx, "solver", :pd); set_attribute(mx, "prox", 0.9)
+        @test_throws ArgumentError optimize!(mx)              # "kappa" is still set
     end
 end

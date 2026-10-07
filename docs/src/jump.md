@@ -10,9 +10,11 @@ multigrid interior-point method. It is a `JuMP.AbstractModel` extension: the
 standard macros (`@variable`, `@constraint`, `@objective`) and accessors
 (`value`, `objective_value`, `termination_status`) work unchanged, but no MOI
 model is ever built — `optimize!` lowers the model directly to the classical
-pipeline `amg` → `assemble` → `mgb_solve`. The AMG hierarchy is constructed
-automatically from the geometry and the Dirichlet constraints; it is never
-user-visible.
+pipeline `single_grid` → `assemble` → `pd_solve`, or `amg` → `assemble` →
+`mgb_solve` when the `"solver"` attribute is `:mgb` (see
+[Choosing the solver](@ref jump-solver)). The grid or AMG hierarchy is
+constructed automatically from the geometry and the Dirichlet constraints; it
+is never user-visible.
 
 !!! note "Requires JuMP"
     The front end is a package extension (`MultiGridBarrierJuMPExt`) that loads
@@ -84,10 +86,10 @@ plot(geom, value(u - g))             # u minus the boundary data
 
 This is exactly the package's default problem, so we can compare against the
 classical API on the same geometry. The lowering produces the identical
-discrete problem, so the solutions agree bit-for-bit:
+discrete problem, so the solutions agree to solver tolerance:
 
 ```@example jump
-sol_ref = mgb_solve(assemble(amg(geom); p = 1.5); verbose = false)
+sol_ref = pd_solve(assemble(single_grid(geom); p = 1.5); verbose = false)
 maximum(abs.(value(u) .- sol_ref.z[:, 1]))
 ```
 
@@ -242,7 +244,7 @@ set_silent(ms)
 @constraint(ms, [deriv(v, :dx); deriv(v, :dy); 1.0; sv] in EpiPower(1.0))
 @objective(ms, Min, integral(sv))
 optimize!(ms)
-ref = mgb_solve(Zoo.minimal_surface(amg(geom)); verbose = false)
+ref = pd_solve(Zoo.minimal_surface(single_grid(geom)); verbose = false)
 maximum(abs.(value(v) .- ref.z[:, 1]))
 ```
 
@@ -260,7 +262,7 @@ set_silent(mr)
 @constraint(mr, [w - fdata; r] in EpiPower(2.0))                       # r ≥ (u-f)²
 @objective(mr, Min, integral(sw + 0.5 * r))
 optimize!(mr)
-ref = mgb_solve(Zoo.rof(amg(geom)); verbose = false)
+ref = pd_solve(Zoo.rof(single_grid(geom)); verbose = false)
 maximum(abs.(value(w) .- ref.z[:, 1]))
 ```
 
@@ -269,7 +271,7 @@ maximum(abs.(value(w) .- ref.z[:, 1]))
 | model content | classical object |
 |---|---|
 | geometry passed to `MGBModel` | `Geometry` |
-| variables, kinds, Dirichlet constraints | `state_variables` + `dirichlet_nodes` → `amg(geom; dirichlet_nodes)` |
+| variables, kinds, Dirichlet constraints | `state_variables` + `dirichlet_nodes` → `single_grid(geom; dirichlet_nodes)` (`amg(geom; dirichlet_nodes)` for `:mgb`) |
 | distinct atoms `(component, operator)` used anywhere | the `D` table |
 | each cone constraint | one `Convex` piece (`convex_linear` / `convex_Euclidian_power`); same-region scalar inequalities are merged into a single stacked piece |
 | `On` regions on cones | `convex_piecewise` selector columns |
@@ -289,6 +291,23 @@ too, with one restriction inherited from their hierarchy: the spectral
 Dirichlet subspace is built by basis truncation, so a Dirichlet condition
 there must cover exactly the whole boundary (`find_boundary(geom)`).
 Constraint duals are available after the solve — see [Duals](@ref).
+
+## [Choosing the solver](@id jump-solver)
+
+Two solvers take the same model. The default is [`pd_solve`](@ref), the
+predictor-corrector method on the single grid, which on most problems needs
+the fewest factorizations; `set_attribute(m, "solver", :mgb)` selects
+[`mgb_solve`](@ref), the multigrid barrier method on the AMG hierarchy.
+Solver options are attributes with string keys: `"tol"`, `"maxit"`,
+`"verbose"` and `"logfile"` for either solver; `"order"`, `"prox"` and
+`"start"` for `pd_solve`; `"t"`, `"t_feasibility"`, `"feasibility_Rmax"`,
+`"kappa"`, `"max_newton"` and `"device"` for `mgb_solve`. The
+`"prolongator"` attribute selects the AMG prolongator and, with `:pd`, makes
+`pd_solve` run its initial centering through the AMG hierarchy instead of on
+the single grid. Unknown keys throw at once; an option of the other solver
+throws at `optimize!`. Both solvers return the same kind of solution
+(`mgb_solution(m)` is an `MGBSOL` either way), with the duals of the next
+section read off the central path at the final barrier parameter.
 
 ## Standard JuMP accessors
 

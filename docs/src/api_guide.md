@@ -31,10 +31,11 @@ The same `MGBProblem` can also be solved by `pd_solve(prob)`, a predictor-correc
 path-following method on the finest grid (no multigrid hierarchy, CPU only). It needs the
 constraint to be conic, which the built-in constraints are; it takes far fewer Newton steps
 (typically 12 to 18 against 50 to 200), starts from infeasible initial data without a
-separate feasibility phase, and returns a certified duality gap in `sol.SOL_main`. Since it
-never reads the coarse levels, build the problem on `single_grid(geom)`, which wraps the
-mesh in a one-level hierarchy without running any AMG coarsening (`amg(geom)` works too,
-with the same result):
+separate feasibility phase, and returns a certified duality gap in `sol.SOL_main`. It uses
+the levels of a hierarchy only for its initial centering, which sweeps them from the coarsest
+to the finest as `mgb_solve` does; on a single grid that centering is usually faster, so
+build the problem on `single_grid(geom)`, which wraps the mesh in a one-level hierarchy
+without running any AMG coarsening (`amg(geom)` works too):
 
 ```@example 1
 using MultiGridBarrier

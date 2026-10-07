@@ -42,8 +42,8 @@ plot(sol)
   matplotlib in 1D/2D, PyVista in 3D) and the `pyamg` prolongators (`using PyCall`) are
   opt-in extensions.
 - **JuMP modeling front end** (loads with `using JuMP`): state variational problems with
-  `@variable`/`@constraint`/`@objective`; `optimize!` lowers them straight to the multigrid
-  barrier pipeline.
+  `@variable`/`@constraint`/`@objective`; `optimize!` lowers them straight to the package's
+  interior-point solvers (`pd_solve` by default, `mgb_solve` on request).
 - **Gmsh mesh import** (loads with `using Gmsh`): triangles, quads, and hexes at any order,
   with physical groups as named regions for boundary conditions.
 - **Topological meshes:** slit domains, branch cuts, and glued manifolds via explicit connectivity

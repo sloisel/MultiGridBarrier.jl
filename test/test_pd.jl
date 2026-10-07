@@ -37,6 +37,26 @@ const _Zoo = MultiGridBarrier.Zoo
         agree(_Zoo.rof(mg))
     end
 
+    @testset "hierarchy start" begin
+        # the initial centering sweeps the levels of amg's hierarchy, or the finest grid alone
+        # on single_grid. On this strongly graded mesh the slack at the smallest elements carries
+        # almost no weight in the objective and is only weakly determined, so the solutions are
+        # compared through u and the certified objectives.
+        g = fem1d(; nodes = [1 - 2 * (1 - i / 64)^3 for i in 0:64])     # graded towards 1
+        pa = assemble(amg(g); p = 1.5)
+        ref = mgb_solve(pa; verbose = false)
+        for prob in (pa, assemble(single_grid(g); p = 1.5))
+            s = pd_solve(prob; verbose = false)
+            m = s.SOL_main
+            @test m.status === :converged && m.certified
+            @test 0 <= m.gap <= 1e-8 * max(1, abs(m.objective))
+            @test maximum(abs.(s.z[:, 1] .- ref.z[:, 1])) < 1e-6
+            @test sum(m.centering_levels) == m.centering_steps
+            @test length(m.centering_levels) == length(prob.M[1].R_fine)
+        end
+        @test length(pa.M[1].R_fine) > 1
+    end
+
     @testset "infeasible start" begin
         s = agree(assemble(fem(65); p = 1.5, g = x -> SVector(x[1], 0.01)))
         @test s.SOL_main.start === :interior

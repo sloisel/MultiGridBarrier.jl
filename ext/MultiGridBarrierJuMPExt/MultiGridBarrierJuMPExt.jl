@@ -3,8 +3,10 @@
 # are imported (`using MultiGridBarrier, JuMP`). It reuses JuMP's macros
 # (@variable, @constraint, @objective) and accessors (value, objective_value,
 # termination_status), but never builds an MOI model — `optimize!` lowers the
-# model directly to `amg` → `assemble` → `mgb_solve`, constructing the AMG
-# hierarchy automatically from the geometry and the Dirichlet constraints.
+# model directly to `single_grid` → `assemble` → `pd_solve` (the default) or
+# `amg` → `assemble` → `mgb_solve` (the "solver" attribute), constructing the
+# grid or AMG hierarchy automatically from the geometry and the Dirichlet
+# constraints.
 #
 # The user-facing names (MGBModel, Coef, EpiPower, deriv, integral, set_start,
 # mgb_solution, solver_log, On, Broken, Uniform) are declared in MultiGridBarrier
@@ -19,7 +21,8 @@ using JuMP
 using StaticArrays
 using LinearAlgebra
 import MultiGridBarrier
-import MultiGridBarrier: Geometry, MultiGrid, Convex, amg, assemble, mgb_solve,
+import MultiGridBarrier: Geometry, MultiGrid, Convex, amg, single_grid, assemble,
+    mgb_solve, pd_solve,
     convex_linear, convex_Euclidian_power, convex_piecewise, MGBConvergenceFailure,
     On, Broken, Continuous, Uniform, deriv, integral, set_start, mgb_solution,
     solver_log, find_boundary
@@ -112,6 +115,7 @@ mutable struct MGBModel{T} <: JuMP.AbstractModel
     objdict::Dict{Symbol,Any}
     lowered::Any                 # NamedTuple from _lower, set by optimize!
     sol::Any                     # MGBSOL
+    dualaux::Any                 # pd_solve: per-piece dual factors, computed on first `dual`
     status::MOI.TerminationStatusCode
     rawstatus::String
     solvetime::Float64
@@ -123,12 +127,13 @@ function MultiGridBarrier.MGBModel(geom::Geometry{T}) where {T}
     MGBModel{T}(geom, coords, size(coords, 1),
         CompInfo{T}[], Dict{Symbol,Int}(), ConRecord{T}[],
         MOI.MIN_SENSE, nothing, Dict{String,Any}(), Dict{Symbol,Any}(),
-        nothing, nothing, MOI.OPTIMIZE_NOT_CALLED, "optimize! not called", NaN)
+        nothing, nothing, nothing, MOI.OPTIMIZE_NOT_CALLED, "optimize! not called", NaN)
 end
 
 function _invalidate_solution!(m::MGBModel)
     m.lowered = nothing
     m.sol = nothing
+    m.dualaux = nothing
     m.status = MOI.OPTIMIZE_NOT_CALLED
     m.rawstatus = "optimize! not called"
     m.solvetime = NaN
@@ -1014,12 +1019,26 @@ function JuMP.optimize!(m::MGBModel{T}) where {T}
     n = m.nnodes
     V = size(geom.x, 1)
 
+    solver = _solver(m)
+    for k in keys(m.attrs)
+        other = solver === :pd ? (k in _MGB_ATTRS ? "mgb_solve" : nothing) :
+                                 (k in _PD_ATTRS ? "pd_solve" : nothing)
+        other === nothing || _argerror("attribute \"$k\" is an option of $other, but the " *
+            "\"solver\" attribute selects $(solver === :pd ? "pd_solve" : "mgb_solve")")
+    end
+    # pd_solve uses the hierarchy only for its initial centering, and the single grid is
+    # usually the cheaper start; the "prolongator" attribute opts into the AMG hierarchy.
+    single = solver === :pd && !haskey(m.attrs, "prolongator")
     sv = low.state_variables
     if hasmethod(amg, Tuple{typeof(geom)}, (:dirichlet_nodes,))
-        amg_kw = Dict{Symbol,Any}(:dirichlet_nodes => low.dirichlet_nodes)
-        haskey(m.attrs, "prolongator") && (amg_kw[:prolongator] = m.attrs["prolongator"])
-        isempty(low.dirichlet_nodes) && pop!(amg_kw, :dirichlet_nodes)
-        mg = amg(geom; amg_kw...)
+        if single
+            mg = single_grid(geom; dirichlet_nodes = low.dirichlet_nodes)
+        else
+            amg_kw = Dict{Symbol,Any}(:dirichlet_nodes => low.dirichlet_nodes)
+            haskey(m.attrs, "prolongator") && (amg_kw[:prolongator] = m.attrs["prolongator"])
+            isempty(low.dirichlet_nodes) && pop!(amg_kw, :dirichlet_nodes)
+            mg = amg(geom; amg_kw...)
+        end
     else
         # Basis-truncation hierarchies (the spectral families): the Dirichlet
         # subspace is the fixed zero-trace space, so per-variable node sets
@@ -1044,7 +1063,7 @@ function JuMP.optimize!(m::MGBModel{T}) where {T}
                     "constrained on $(length(pairs)) of $(length(bdset)) boundary nodes")
             end
         end
-        mg = amg(geom)
+        mg = single ? single_grid(geom) : amg(geom)
     end
 
     pieces = Convex{T}[_piece(m, mg, low, c) for c in low.cones]
@@ -1071,13 +1090,14 @@ function JuMP.optimize!(m::MGBModel{T}) where {T}
         Q)
 
     solver_kw = Dict{Symbol,Any}()
-    for k in _SOLVER_ATTRS
-        haskey(m.attrs, k) && (solver_kw[Symbol(k)] = m.attrs[k])
+    for (k, v) in m.attrs
+        k in ("solver", "prolongator") && continue
+        solver_kw[Symbol(k)] = v
     end
 
     m.lowered = low
     try
-        sol = mgb_solve(prob; solver_kw...)
+        sol = solver === :pd ? pd_solve(prob; solver_kw...) : mgb_solve(prob; solver_kw...)
         # Lowering diagnostics go into the solve's own log (solver_log /
         # mgb_solution(m).log), never onto the console.
         isempty(low.notes) || (sol = MultiGridBarrier.MGBSOL(
@@ -1085,8 +1105,13 @@ function JuMP.optimize!(m::MGBModel{T}) where {T}
             join(low.notes, "\n") * "\n" * sol.log, sol.geometry))
         m.sol = sol
         m.status = MOI.OPTIMAL   # convex problem, solved to interior-point tolerance
-        m.rawstatus = "mgb_solve converged" *
-            (sol.SOL_feasibility === nothing ? "" : " (feasibility phase was required)")
+        m.rawstatus = solver === :pd ?
+            "pd_solve converged" *
+                (sol.SOL_main.certified ? " (certified duality gap)" :
+                    " (duality measure below tolerance, no certificate at this accuracy)") *
+                (sol.SOL_main.start === :interior ? " (infeasible start)" : "") :
+            "mgb_solve converged" *
+                (sol.SOL_feasibility === nothing ? "" : " (feasibility phase was required)")
     catch e
         if e isa MGBConvergenceFailure
             m.sol = nothing
@@ -1098,6 +1123,7 @@ function JuMP.optimize!(m::MGBModel{T}) where {T}
                        e.code === :feasibility_Rmax ? MOI.OTHER_LIMIT :
                        e.code === :stall            ? MOI.SLOW_PROGRESS :
                        e.code === :iteration_limit  ? MOI.ITERATION_LIMIT :
+                       e.code === :numerical        ? MOI.NUMERICAL_ERROR :
                        MOI.OTHER_ERROR
             m.rawstatus = sprint(showerror, e)
         else
@@ -1173,13 +1199,16 @@ function JuMP.objective_value(m::MGBModel{T}; result::Int = 1) where {T}
 end
 
 # ---------------------------------------------------------------------------
-# Duals. The solver returns the finalize-polished central-path point of
-#     min  t·⟨w ∘ f, Dz⟩ + Σ_k bw_k β(node k),
-# where bw is the flat average over the collocation nodes (1/m on the nodes
-# with nonzero quadrature weight, mgb_driver's default barrier_nodes; the
-# JuMP layer never overrides it). Node-by-node stationarity is the KKT system
+# Duals. Either solver returns the finalize-polished central-path point of
+#     min  t·⟨w ∘ f, Dz⟩ + Σ_k bw_k β(node k):
+# for mgb_solve, bw is the flat average over the collocation nodes (1/m on the
+# nodes with nonzero quadrature weight, mgb_driver's default barrier_nodes; the
+# JuMP layer never overrides it) and t is the final path parameter; for
+# pd_solve, bw = 1 (the barrier is the plain sum over the same nodes) and
+# t = 1/μ at the final barrier parameter μ, where the finalize step has put
+# the point on the central path. Node-by-node stationarity is the KKT system
 # of the original problem with multiplier DENSITY
-#     μ_node = -(∂β/∂slack)_node / (t · m · w_node),
+#     μ_node = -(∂β/∂slack)_node · bw / (t · w_node),
 # accurate to O(1/t_final) = O(tol), the same class as the primal:
 #   - linear rows (β = -log row):           μ = 1/(t·m·w·s)
 #   - Euclidian-power rows (see kernel):    μ = (α·s^{α-1}/r + μ(p)/s)/(t·m·w),
@@ -1212,14 +1241,101 @@ function _rowvals(m::MGBModel{T}, cache, r::Row{T}) where {T}
     out
 end
 
+_pd_solution(m::MGBModel) = !hasproperty(m.sol.SOL_main, :ts)
+
 function _dual_env(m::MGBModel{T}) where {T}
     w = Vector{T}(m.geometry.w)
-    t = T(last(m.sol.SOL_main.ts))
     mcount = count(!iszero, w)
+    sm = m.sol.SOL_main
+    if _pd_solution(m)               # pd_solve
+        t = inv(T(sm.μ)); bw = one(T)
+    else                             # mgb_solve
+        t = T(last(sm.ts)); bw = inv(T(mcount))
+    end
     # dens: μ per unit of -∂β/∂slack; ind: bw/t, the reaction-assembly weight
-    dens = [iszero(wi) ? zero(T) : inv(t * mcount * wi) for wi in w]
-    ind = [iszero(wi) ? zero(T) : inv(t * mcount) for wi in w]
+    dens = [iszero(wi) ? zero(T) : bw / (t * wi) for wi in w]
+    ind = [iszero(wi) ? zero(T) : bw / t for wi in w]
     (; t, w, mcount, dens, ind)
+end
+
+# pd_solve carries a dual λ̂, one (N+1)-vector per barrier node over the N atoms of D (plus
+# the homogenizing coordinate), which its certificate makes exactly feasible: Gᵀλ̂ = c. It is
+# the exact dual, whereas the barrier gradient at the returned point is central only up to
+# the proximity, measured in a norm that is blind to the directions in which the Hessian is
+# huge at the end of the path (a relative error of 1e-4 in a multiplier can hide behind a
+# proximity of 1e-8). The per-row multipliers are therefore the central-path split of the
+# previous paragraph rescaled, node by node, so that the pieces sum to λ̂: with v_c the
+# gradient vector of piece c at the node (a :nonneg row, or a whole :power cone), the factors
+# 1 + ⟨v_c, ν⟩ with (Σ_c v_c v_cᵀ) ν = λ̂ − Σ_c v_c are the smallest relative correction that
+# makes the sum exact. A node with one active piece gets exactly λ̂; corrections stay
+# relative, so signs and the smallness of inactive multipliers are preserved.
+function _pd_lambda(m::MGBModel{T}) where {T}
+    N = length(m.lowered.atoms)
+    nodes = findall(!iszero, m.geometry.w)
+    λ = m.sol.SOL_main.λ
+    length(λ) == length(nodes) || _argerror("internal: the dual of pd_solve does not match the barrier nodes")
+    Λ = zeros(T, m.nnodes, N)
+    for (i, k) in enumerate(nodes), j in 1:N
+        Λ[k, j] = λ[i][j]
+    end
+    Λ
+end
+
+function _pd_factors(m::MGBModel{T}, env) where {T}
+    m.dualaux === nothing || return m.dualaux
+    low = m.lowered
+    n = m.nnodes
+    N = length(low.atoms)
+    cache = Dict{Tuple{Int,Symbol},Vector{T}}()
+    pieces = Tuple{Int,Int,Matrix{T}}[]       # (constraint, row or 0 for a :power cone, n×N)
+    for (ci, c) in enumerate(m.cons)
+        c.settag[1] === :eq && continue
+        mask = _regionmask(m, c.pairs)
+        if c.settag[1] === :nonneg
+            for (ri, r) in enumerate(c.rows)
+                s = _rowvals(m, cache, r)
+                base = [_safediv(mask[i], s[i]) for i in 1:n] .* env.ind   # μ·(-∂β/∂row)
+                v = zeros(T, n, N)
+                for (key, cf) in r.terms
+                    v[:, low.atomidx[key]] .+= _materialize(cf, n) .* base
+                end
+                push!(pieces, (ci, ri, v))
+            end
+        else # :power
+            pg = _power_grads(m, cache, c)
+            nq = length(c.rows) - 1
+            v = zeros(T, n, N)
+            for (irow, r) in enumerate(c.rows)
+                b = irow <= nq ? [-_safediv(2 * mask[i] * pg.q[irow][i], pg.r[i]) for i in 1:n] :
+                                 [mask[i] * pg.gs[i] for i in 1:n]
+                b .*= env.ind
+                for (key, cf) in r.terms
+                    v[:, low.atomidx[key]] .+= _materialize(cf, n) .* b
+                end
+            end
+            push!(pieces, (ci, 0, v))
+        end
+    end
+    Λ = _pd_lambda(m)
+    factors = Dict{Tuple{Int,Int},Vector{T}}((ci, ri) => ones(T, n) for (ci, ri, _) in pieces)
+    B = zeros(T, N, N)
+    res = zeros(T, N)
+    for k in 1:n
+        iszero(env.ind[k]) && continue
+        fill!(B, zero(T))
+        res .= @view Λ[k, :]
+        for (_, _, v) in pieces
+            vk = @view v[k, :]
+            B .+= vk * vk'
+            res .-= vk
+        end
+        ν = pinv(Symmetric(B)) * res
+        for (ci, ri, v) in pieces
+            factors[(ci, ri)][k] += dot(@view(v[k, :]), ν)
+        end
+    end
+    m.dualaux = factors
+    factors
 end
 
 function _regionmask(m::MGBModel{T}, pairs) where {T}
@@ -1261,7 +1377,9 @@ function _reactions(m::MGBModel{T}, env) where {T}
     cache = Dict{Tuple{Int,Symbol},Vector{T}}()
     G = Dict{Tuple{Int,Symbol},Vector{T}}()
     addG!(key, v) = (g = get!(() -> zeros(T, n), G, key); g .+= v; nothing)
-    for c in m.cons
+    pd = _pd_solution(m)
+    Λ = pd ? _pd_lambda(m) : nothing     # pd_solve: -λ̂ in place of (bw/t)·∂β/∂(Dz)
+    for c in (pd ? ConRecord{T}[] : m.cons)
         c.settag[1] === :eq && continue
         mask = _regionmask(m, c.pairs)
         if c.settag[1] === :nonneg
@@ -1290,8 +1408,12 @@ function _reactions(m::MGBModel{T}, env) where {T}
     for (j, key) in enumerate(low.atoms)
         comp, op = key
         vec = env.w .* Vector{T}(@view(low.f_grid[:, j]))
-        g = get(G, key, nothing)
-        g === nothing || (vec .+= env.ind .* g)
+        if pd
+            vec .-= @view Λ[:, j]
+        else
+            g = get(G, key, nothing)
+            g === nothing || (vec .+= env.ind .* g)
+        end
         react[:, comp] .+= op === :id ? vec : ops[op]' * vec
     end
     react
@@ -1303,6 +1425,7 @@ function _dual(m::MGBModel{T}, idx::Int, result::Int) where {T}
     _checksolved(m)
     c = m.cons[idx]
     env = _dual_env(m)
+    fac = _pd_solution(m) ? _pd_factors(m, env) : nothing
     sgn = m.objsense == MOI.MAX_SENSE ? -one(T) : one(T)
     cache = Dict{Tuple{Int,Symbol},Vector{T}}()
     mask = _regionmask(m, c.pairs)
@@ -1310,6 +1433,9 @@ function _dual(m::MGBModel{T}, idx::Int, result::Int) where {T}
         num = env.dens .* mask
         μ = [[_safediv(num[i], s[i]) for i in 1:m.nnodes]
              for s in (_rowvals(m, cache, r) for r in c.rows)]
+        fac === nothing || for (ri, μr) in enumerate(μ)
+            μr .*= fac[(idx, ri)]
+        end
         o = c.origin
         o === :le && return (-sgn) .* μ[1]
         o === :interval_hi && return (-sgn) .* μ[1]
@@ -1319,7 +1445,9 @@ function _dual(m::MGBModel{T}, idx::Int, result::Int) where {T}
         return sgn .* μ[1]                       # :ge, :interval_lo
     elseif c.settag[1] === :power
         pg = _power_grads(m, cache, c)
-        return sgn .* (env.dens .* mask .* pg.gs)
+        d = env.dens .* mask .* pg.gs
+        fac === nothing || (d .*= fac[(idx, 0)])
+        return sgn .* d
     else # :eq — raw per-broken-node reactions on the constrained pairs
         react = _reactions(m, env)
         comp = first(keys(c.rows[1].terms))[1]
@@ -1377,7 +1505,7 @@ function JuMP.solution_summary(m::MGBModel; result::Int = 1, verbose::Bool = fal
 end
 function Base.show(io::IO, s::MGBSolutionSummary)
     m = s.model
-    println(io, "* Solver : MultiGridBarrier")
+    println(io, "* Solver : MultiGridBarrier (", _solver(m) === :pd ? "pd_solve" : "mgb_solve", ")")
     println(io)
     println(io, "* Status")
     println(io, "  Result count       : ", JuMP.result_count(m))
@@ -1402,16 +1530,21 @@ mgb_solution(m::MGBModel) = (_checksolved(m); m.sol)
 
 solver_log(m::MGBModel) = (_checksolved(m); m.sol.log)
 
-# attributes (string keys, validated): "prolongator" is consumed by amg, the
-# rest forward to mgb_solve. Unknown keys throw here rather than being
-# silently ignored at solve time.
-const _SOLVER_ATTRS = ("tol", "t", "t_feasibility", "feasibility_Rmax", "maxit",
-                       "kappa", "max_newton", "verbose", "device", "logfile")
-const _MODEL_ATTRS = ("prolongator", _SOLVER_ATTRS...)
+# attributes (string keys, validated): "solver" selects the algorithm (:pd, the
+# default, or :mgb), "prolongator" is consumed by amg, and the rest forward to
+# the selected solver. Unknown keys throw here rather than being silently
+# ignored at solve time; an option of the other solver throws at optimize!.
+const _SHARED_ATTRS = ("tol", "maxit", "verbose", "logfile")
+const _MGB_ATTRS = ("t", "t_feasibility", "feasibility_Rmax", "kappa", "max_newton", "device")
+const _PD_ATTRS = ("order", "prox", "start")
+const _MODEL_ATTRS = ("solver", "prolongator", _SHARED_ATTRS..., _PD_ATTRS..., _MGB_ATTRS...)
 _check_attr(k::String) = k in _MODEL_ATTRS ? nothing : _argerror(
     "unknown attribute \"$k\"; supported attributes: " * join(_MODEL_ATTRS, ", "))
+_solver(m::MGBModel) = get(m.attrs, "solver", :pd)::Symbol
 function JuMP.set_attribute(m::MGBModel, k::String, v)
     _check_attr(k)
+    k == "solver" && !(v in (:pd, :mgb)) &&
+        _argerror("the \"solver\" attribute must be :pd (pd_solve, the default) or :mgb (mgb_solve)")
     m.attrs[k] = v
     _invalidate_solution!(m)
     return nothing

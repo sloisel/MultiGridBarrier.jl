@@ -364,8 +364,9 @@ the Dirichlet subspaces, and `:broken_P1` on `FEM2D_P2`) is represented only by 
 embedding into the fine nodal space. No coarsening is done and no AMG package is called,
 so this costs essentially nothing beyond the geometry itself.
 
-Use it with [`pd_solve`](@ref), which works on the finest grid only and never reads the
-coarse levels of a hierarchy:
+Use it with [`pd_solve`](@ref) to do its initial centering on the finest grid alone; pd_solve
+uses the levels of a hierarchy only for that centering, and on a single grid it is usually
+faster:
 ```julia
 sol = pd_solve(assemble(single_grid(subdivide(fem2d(; k = 2), 6)); p = 1.5))
 ```

@@ -18,8 +18,8 @@ The package features finite element and spectral discretizations in 1d, 2d, and 
 two ways in:
 
 - the **high-level [JuMP](jump.md) front end** — state the variational problem with the
-  standard JuMP macros and let `optimize!` lower it to the multigrid interior-point
-  solver; and
+  standard JuMP macros and let `optimize!` lower it to the package's interior-point
+  solvers; and
 - the **low-level native API** — build the geometry, hierarchy, and problem objects
   yourself, for full control over meshes, connectivity, devices, and constraints.
 
@@ -75,7 +75,8 @@ The JuMP front end is a package extension that loads automatically once both
 MultiGridBarrier and [JuMP](https://jump.dev) are imported. An [`MGBModel`](@ref) is a
 JuMP model over a fixed discretization: `@variable`, `@constraint`, `@objective`, and the
 usual accessors work unchanged, and `optimize!` lowers the model directly to the
-multigrid barrier method — no MOI model is ever built.
+package's solvers (`pd_solve` by default, `mgb_solve` with the `"solver"` attribute) —
+no MOI model is ever built.
 
 As a taste, here is an ``\infty``-Laplacian on the L-shaped mesh we just built. The
 problem

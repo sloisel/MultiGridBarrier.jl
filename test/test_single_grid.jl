@@ -34,9 +34,15 @@ using Test, MultiGridBarrier, LinearAlgebra
 
     @testset "solvers" begin
         g = subdivide(fem2d(; k = 2), 3)
-        # pd_solve reads only the fine level, so the result does not depend on the hierarchy
-        @test pd_solve(assemble(single_grid(g); p = 1.5); verbose = false).z ==
-              pd_solve(assemble(amg(g); p = 1.5); verbose = false).z
+        # pd_solve uses the levels only for its initial centering: one level here, all of them
+        # with amg, and the two certified solutions agree
+        pa = assemble(amg(g); p = 1.5)
+        sa = pd_solve(pa; verbose = false).SOL_main
+        ss = pd_solve(assemble(single_grid(g); p = 1.5); verbose = false).SOL_main
+        @test sa.certified && ss.certified
+        @test length(sa.centering_levels) == length(pa.M[1].R_fine)
+        @test length(ss.centering_levels) == 1
+        @test abs(sa.objective - ss.objective) <= 1e-7 * max(1, abs(ss.objective))
         # mgb_solve runs the single-grid barrier method on it
         @test maximum(abs.(mgb_solve(assemble(single_grid(g); p = 1.5); verbose = false).z .-
                            mgb_solve(assemble(amg(g); p = 1.5); verbose = false).z)) < 1e-6

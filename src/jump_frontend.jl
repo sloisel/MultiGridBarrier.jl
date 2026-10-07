@@ -20,28 +20,37 @@ spectral `Geometry` (e.g. `fem2d_P2()`, `subdivide(fem2d_P1(), 4)`,
 `spectral2d(n = 16)`; spectral Dirichlet conditions must cover the whole
 boundary), then use the standard
 JuMP macros (`@variable`, `@constraint`, `@objective`); `optimize!` lowers the
-model to `amg` → `assemble` → `mgb_solve`, constructing the AMG hierarchy
-automatically from the geometry and the Dirichlet constraints. All spatial data
+model to an assembled `MGBProblem` and solves it with [`pd_solve`](@ref) on the
+single grid ([`single_grid`](@ref)) by default, or with [`mgb_solve`](@ref) on
+the AMG hierarchy ([`amg`](@ref)) when the `"solver"` attribute is `:mgb`; the
+grid or hierarchy is built automatically from the geometry and the Dirichlet
+constraints. All spatial data
 ([`Coef`](@ref)) is per-broken-node vectors, resolved eagerly at modeling time
 (functions and constants are sugar for their nodal samples), and adjacent to a
 model variable both functions and nodal vectors appear directly in the
 algebra (`u == g`, `phi_vals * u`).
 
-Solver options via `set_attribute(m, key, value)` with string keys
-`"prolongator"`, `"tol"`, `"t"`, `"t_feasibility"`, `"feasibility_Rmax"`,
-`"maxit"`, `"kappa"`, `"max_newton"`, `"verbose"`, `"device"`, `"logfile"`;
-unknown keys throw. JuMP's `set_silent(m)` / `unset_silent(m)` drive
-`"verbose"`.
+Solver options via `set_attribute(m, key, value)` with string keys:
+`"solver"` (`:pd`, the default, or `:mgb`); `"tol"`, `"maxit"`, `"verbose"` and
+`"logfile"` for either solver; `"order"`, `"prox"` and `"start"` for `pd_solve`;
+`"t"`, `"t_feasibility"`, `"feasibility_Rmax"`, `"kappa"`, `"max_newton"` and
+`"device"` for `mgb_solve`; and `"prolongator"`, which selects the AMG
+prolongator and, with `:pd`, makes the solver run its initial centering through
+the AMG hierarchy instead of on the single grid. Unknown keys throw at once, and
+an option of the other solver throws at `optimize!`. JuMP's `set_silent(m)` /
+`unset_silent(m)` drive `"verbose"`.
 
 After `optimize!`, `termination_status` is `MOI.OPTIMAL` on success (the
 problems are convex, and the barrier method solves them to its tolerance);
 `is_solved_and_feasible(m)` is the standard check.
 Failures map the solver's diagnosis (`MGBConvergenceFailure.code`) to MOI:
-certified infeasibility is `MOI.INFEASIBLE`, exhausting the `feasibility_Rmax`
-bounding box is `MOI.OTHER_LIMIT`, a stalled `t`-ramp is `MOI.SLOW_PROGRESS`,
-hitting `maxit` is `MOI.ITERATION_LIMIT`, and anything else is
-`MOI.OTHER_ERROR`; `raw_status` carries the full diagnostic message in every
-case.
+infeasibility (certified by the feasibility phase of `mgb_solve`; for
+`pd_solve`, a node constraint without interior point or a primal residual that
+does not vanish) is `MOI.INFEASIBLE`, exhausting the `feasibility_Rmax`
+bounding box is `MOI.OTHER_LIMIT`, a stalled iteration is `MOI.SLOW_PROGRESS`,
+hitting `maxit` is `MOI.ITERATION_LIMIT`, a failed factorization is
+`MOI.NUMERICAL_ERROR`, and anything else is `MOI.OTHER_ERROR`; `raw_status`
+carries the full diagnostic message in every case.
 
 !!! note "`MGBModel` is a function, not a type"
     The concrete model type must subtype `JuMP.AbstractModel`, so it lives in
