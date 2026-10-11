@@ -15,6 +15,7 @@ include("block_types.jl")
 include("block_ops.jl")
 include("mgb_interface.jl")
 include("conversion.jl")
+include("pd_solver.jl")
 
 # Make CUDADevice the default for mgb_solve when a working GPU is present. Users
 # override per call with `device=CPUDevice`. Gated on `CUDA.functional()` so that

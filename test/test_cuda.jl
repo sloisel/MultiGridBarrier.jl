@@ -115,6 +115,30 @@ if cuda_ok
                       for op in values(sol_gpu.geometry.operators))
         end
 
+        @testset "pd_solve: CPU vs CUDA ($name)" for (name, build) in [
+                ("fem1d amg",        () -> assemble(amg(fem1d(; nodes=collect(range(-1.0, 1.0, length=65)))); p=1.5)),
+                ("fem2d_P1",         () -> assemble(single_grid(subdivide(fem2d_P1(), 3)); p=1.5)),
+                ("fem2d_P2 amg",     () -> assemble(amg(subdivide(fem2d_P2(), 2)); p=3.0)),
+                ("pure P2",          () -> assemble(single_grid(subdivide(fem2d_P2(; bubble=false), 2)); p=1.5)),
+                ("fem3d",            () -> assemble(single_grid(subdivide(fem3d(; k=2), 2)); p=1.5)),
+                ("spectral2d",       () -> assemble(single_grid(spectral2d(; n=6)); p=1.5)),
+                ("infeasible start", () -> MultiGridBarrier.Zoo.two_sided_obstacle(amg(subdivide(fem2d_P1(), 2));
+                                                                                  ψ_lower=x -> 0.2 - x[1]^2 - x[2]^2)),
+                ("norton_hoff",      () -> MultiGridBarrier.Zoo.norton_hoff(single_grid(subdivide(fem2d_P1(), 2))))]
+            # The device path of pd_solve: per-node kernels, the Newton matrix assembled with
+            # the structured operators and factored by cuDSS (CUSOLVER for the dense spectral
+            # operators), the per-node phase I on the host, and the solution moved back.
+            prob  = build()
+            s_cpu = pd_solve(prob; device=CPUDevice,  verbose=false)
+            s_gpu = pd_solve(prob; device=CUDADevice, verbose=false)
+            m = s_gpu.SOL_main
+            @test m.status === :converged && m.certified
+            @test s_gpu.z isa Matrix{Float64} && m.λ isa Vector
+            @test abs(m.objective - s_cpu.SOL_main.objective) <= 1e-8 * max(1, abs(s_cpu.SOL_main.objective))
+            @test maximum(abs.(s_gpu.z .- s_cpu.z)) < 1e-6
+            @test occursin("pd_solve: device = CUDADevice", s_gpu.log)
+        end
+
         @testset "cuDSS on nondefault streams and after a failed solve" begin
             # The cuDSS handle is (re)bound to the current task's stream on
             # every use, so copies and executes are stream-ordered even off

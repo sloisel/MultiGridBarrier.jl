@@ -1532,8 +1532,8 @@ solver_log(m::MGBModel) = (_checksolved(m); m.sol.log)
 # default, or :mgb), "prolongator" is consumed by amg, and the rest forward to
 # the selected solver. Unknown keys throw here rather than being silently
 # ignored at solve time; an option of the other solver throws at optimize!.
-const _SHARED_ATTRS = ("tol", "maxit", "verbose", "logfile")
-const _MGB_ATTRS = ("t", "t_feasibility", "feasibility_Rmax", "kappa", "max_newton", "device")
+const _SHARED_ATTRS = ("tol", "maxit", "verbose", "logfile", "device")
+const _MGB_ATTRS = ("t", "t_feasibility", "feasibility_Rmax", "kappa", "max_newton")
 const _PD_ATTRS = ("order", "prox", "start")
 const _MODEL_ATTRS = ("solver", "prolongator", _SHARED_ATTRS..., _PD_ATTRS..., _MGB_ATTRS...)
 _check_attr(k::String) = k in _MODEL_ATTRS ? nothing : _argerror(

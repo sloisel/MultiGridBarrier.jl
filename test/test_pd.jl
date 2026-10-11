@@ -2,6 +2,13 @@
 using Test, MultiGridBarrier, LinearAlgebra, StaticArrays
 const _Zoo = MultiGridBarrier.Zoo
 
+# A device whose arrays are the CPU arrays: pd_solve then runs, on the CPU, the device-generic
+# code path that CUDADevice runs (G and Gᵀ through the operators D_j and R, reductions without
+# early exit, the level matrices assembled from the level bases).
+struct PDHostDevice <: MultiGridBarrier.Device end
+MultiGridBarrier.native_to_device(::Type{PDHostDevice}, x) = x
+MultiGridBarrier.device_to_native(::Type{PDHostDevice}, x) = x
+
 @testset "pd_solve" begin
     fem(n) = amg(fem1d(; nodes = collect(range(-1.0, 1.0, length = n))))
     function agree(prob; kw...)
@@ -57,6 +64,19 @@ const _Zoo = MultiGridBarrier.Zoo
         @test length(pa.M[1].R_fine) > 1
     end
 
+    @testset "finalize keeps the better certificate" begin
+        # finalize recomputes the certificate at the finalized point and keeps the earlier one,
+        # that of the same solve with finalize = false, when it gives the better bound
+        g1 = fem1d(; nodes = [-1.0, 0.0, 1.0])
+        for prob in (_Zoo.two_sided_obstacle(single_grid(g1)), _Zoo.rof(single_grid(g1)),
+                     _Zoo.elastoplastic_torsion(single_grid(g1)), _Zoo.p_harmonic(single_grid(fem2d_P1())))
+            m0 = pd_solve(prob; verbose = false, finalize = false).SOL_main
+            m1 = pd_solve(prob; verbose = false).SOL_main
+            @test m0.certified && m1.certified
+            @test m1.dual_objective >= m0.dual_objective
+        end
+    end
+
     @testset "infeasible start" begin
         s = agree(assemble(fem(65); p = 1.5, g = x -> SVector(x[1], 0.01)))
         @test s.SOL_main.start === :interior
@@ -78,6 +98,26 @@ const _Zoo = MultiGridBarrier.Zoo
         e = try pd_solve(_Zoo.two_sided_obstacle(mg; ψ_lower = x -> 0.5); verbose = false); nothing
             catch err; err end
         @test e isa MultiGridBarrier.MGBConvergenceFailure && e.code === :infeasible
+    end
+
+    @testset "device-generic path" begin
+        # it reproduces the CPU solve up to roundoff (with the same iterations, give or take one)
+        for (prob, kw) in ((assemble(fem(65); p = 1.5), (;)),
+                           (assemble(amg(subdivide(fem2d_P2(), 2)); p = 3.0), (;)),
+                           (assemble(single_grid(subdivide(fem2d_P2(; bubble = false), 2)); p = 1.5), (;)),
+                           (assemble(single_grid(spectral2d(n = 6)); p = 1.5), (;)),
+                           (_Zoo.two_sided_obstacle(amg(subdivide(fem2d_P1(), 2));
+                                                    ψ_lower = x -> 0.2 - x[1]^2 - x[2]^2), (;)),
+                           (_Zoo.norton_hoff(single_grid(subdivide(fem2d_P1(), 2))), (; order = 1)))
+            s1 = pd_solve(prob; verbose = false, kw...)
+            s2 = pd_solve(prob; verbose = false, device = PDHostDevice, kw...)
+            m1, m2 = s1.SOL_main, s2.SOL_main
+            @test m2.status === :converged && m2.certified
+            @test abs(m1.objective - m2.objective) <= 1e-8 * max(1, abs(m1.objective))
+            @test maximum(abs.(s1.z .- s2.z)) < 1e-6
+            @test abs(m1.iterations - m2.iterations) <= 1
+            @test occursin("pd_solve: device = PDHostDevice", s2.log)
+        end
     end
 
     @testset "argument checks" begin

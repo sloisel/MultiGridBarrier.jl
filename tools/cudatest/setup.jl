@@ -5,6 +5,6 @@
 using Pkg
 pkgroot = normpath(joinpath(@__DIR__, "..", ".."))
 Pkg.develop(path=pkgroot)
-Pkg.add(["CUDA", "CUDSS_jll", "Test"])
+Pkg.add(["CUDA", "CUDSS_jll", "Test", "BenchmarkTools"])
 Pkg.instantiate()
 println("CUDATEST_SETUP_DONE")

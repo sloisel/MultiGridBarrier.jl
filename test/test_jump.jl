@@ -860,10 +860,11 @@ _maxdiff(ref, cols...) =
         # on the AMG hierarchy; "prolongator" makes pd_solve run its initial
         # centering through the AMG hierarchy.
         g1 = x -> x[1] * x[2]
-        function pharm(solver, prolongator = nothing)
+        function pharm(solver, prolongator = nothing; device = nothing)
             m = MGBModel(geom); _quiet!(m)
             solver === nothing || set_attribute(m, "solver", solver)
             prolongator === nothing || set_attribute(m, "prolongator", prolongator)
+            device === nothing || set_attribute(m, "device", device)
             @variable(m, u1); @variable(m, u2); @variable(m, s, Broken())
             set_start(u1, g1); set_start(u2, 0.0); set_start(s, 100.0)
             @constraint(m, u1 == Coef(m, g1), On(bd))
@@ -895,6 +896,12 @@ _maxdiff(ref, cols...) =
         mh, _ = pharm(nothing, MultiGridBarrier.amg_ruge_stuben(max_coarse = 2))
         @test termination_status(mh) == JuMP.MOI.OPTIMAL
         @test length(mgb_solution(mh).SOL_main.centering_levels) > 1
+        # "device" is an option of both solvers; the backend of the solve is in its log
+        for solver in (:pd, :mgb)
+            md, _ = pharm(solver; device = CPUDevice)
+            @test termination_status(md) == JuMP.MOI.OPTIMAL
+            @test occursin((solver === :pd ? "pd_solve" : "mgb_solve") * ": device = CPUDevice", solver_log(md))
+        end
         # attribute validation: the solver value, and options of the other solver
         mx = MGBModel(geom); _quiet!(mx)
         @test_throws ArgumentError set_attribute(mx, "solver", :simplex)

@@ -31,10 +31,10 @@ model variable both functions and nodal vectors appear directly in the
 algebra (`u == g`, `phi_vals * u`).
 
 Solver options via `set_attribute(m, key, value)` with string keys:
-`"solver"` (`:pd`, the default, or `:mgb`); `"tol"`, `"maxit"`, `"verbose"` and
-`"logfile"` for either solver; `"order"`, `"prox"` and `"start"` for `pd_solve`;
-`"t"`, `"t_feasibility"`, `"feasibility_Rmax"`, `"kappa"`, `"max_newton"` and
-`"device"` for `mgb_solve`; and `"prolongator"`, which selects the AMG
+`"solver"` (`:pd`, the default, or `:mgb`); `"tol"`, `"maxit"`, `"verbose"`,
+`"logfile"` and `"device"` for either solver; `"order"`, `"prox"` and `"start"` for
+`pd_solve`; `"t"`, `"t_feasibility"`, `"feasibility_Rmax"`, `"kappa"` and
+`"max_newton"` for `mgb_solve`; and `"prolongator"`, which selects the AMG
 prolongator and, with `:pd`, makes the solver run its initial centering through
 the AMG hierarchy instead of on the single grid. Unknown keys throw at once, and
 an option of the other solver throws at `optimize!`. JuMP's `set_silent(m)` /

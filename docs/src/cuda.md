@@ -33,12 +33,13 @@ backend it actually used in its log, so `sol.log` above begins with
 
 ## Overriding the autodetection
 
-The `device` keyword of `mgb_solve` overrides the autodetected default for
-that solve:
+The `device` keyword of `mgb_solve` and [`pd_solve`](@ref) overrides the
+autodetected default for that solve:
 
 ```julia
 mgb_solve(prob; device = CPUDevice)    # force this solve onto the CPU
 mgb_solve(prob; device = CUDADevice)   # force this solve onto the GPU
+pd_solve(prob; device = CUDADevice)    # the same for pd_solve
 ```
 
 ## How it works
@@ -54,6 +55,11 @@ post-processing work unchanged. Both `Float64` and `Float32` are supported,
 and the two backends produce matching solutions: the test suite solves the
 same assembled problems on CPU and GPU across the FEM and spectral
 discretizations and compares the results to `1e-8`.
+
+[`pd_solve`](@ref) works the same way: its per-node computations (barrier
+derivatives, neighbourhood tests, certificate) run as GPU kernels, and its
+Newton matrix, assembled on the device like `mgb_solve`'s, is factored by cuDSS
+once per iteration and reused for all the solves of that iteration.
 
 ## API reference
 

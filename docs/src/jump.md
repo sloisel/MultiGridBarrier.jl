@@ -299,9 +299,9 @@ predictor-corrector method on the single grid, which on most problems needs
 the fewest factorizations; `set_attribute(m, "solver", :mgb)` selects
 [`mgb_solve`](@ref), the multigrid barrier method on the AMG hierarchy.
 Solver options are attributes with string keys: `"tol"`, `"maxit"`,
-`"verbose"` and `"logfile"` for either solver; `"order"`, `"prox"` and
-`"start"` for `pd_solve`; `"t"`, `"t_feasibility"`, `"feasibility_Rmax"`,
-`"kappa"`, `"max_newton"` and `"device"` for `mgb_solve`. The
+`"verbose"`, `"logfile"` and `"device"` for either solver; `"order"`, `"prox"`
+and `"start"` for `pd_solve`; `"t"`, `"t_feasibility"`, `"feasibility_Rmax"`,
+`"kappa"` and `"max_newton"` for `mgb_solve`. The
 `"prolongator"` attribute selects the AMG prolongator and, with `:pd`, makes
 `pd_solve` run its initial centering through the AMG hierarchy instead of on
 the single grid. Unknown keys throw at once; an option of the other solver
