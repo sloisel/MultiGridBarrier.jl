@@ -1212,7 +1212,7 @@ end
 # accurate to O(1/t_final) = O(tol), the same class as the primal:
 #   - linear rows (β = -log row):           μ = 1/(t·m·w·s)
 #   - Euclidian-power rows (see kernel):    μ = (α·s^{α-1}/r + μ(p)/s)/(t·m·w),
-#     α = 2/p, r = s^α - ‖q‖², μ(p) = 0 (p ∈ {1,2}), 1 (p < 2), 2 (p > 2);
+#     α = 2/p, r = s^α - ‖q‖², μ(p) = 1 - 1/p, μ(2) = 0 (_ep_mu);
 #     this is the multiplier of the user's epigraph row s ≥ ‖q‖^p (also what
 #     dual reports for SecondOrderCone, NOT the MOI dual-cone vector).
 # Nodes with w = 0 (pure-P2 corners) or outside an On region carry no barrier
@@ -1348,8 +1348,6 @@ end
 # numerator 0 (off-region / non-collocated) wins over any slack, including 0
 _safediv(num::T, den::T) where {T} = iszero(num) ? zero(T) : num / den
 
-_mu_p(p::T) where {T} = (p == 1 || p == 2) ? zero(T) : (p < 2 ? one(T) : T(2))
-
 # per-node q rows, s, r = s^α - ‖q‖², and gs = -∂β/∂s of a :power record
 function _power_grads(m::MGBModel{T}, cache, c::ConRecord{T}) where {T}
     nq = length(c.rows) - 1
@@ -1363,7 +1361,7 @@ function _power_grads(m::MGBModel{T}, cache, c::ConRecord{T}) where {T}
         α = 2 / p[i]
         q2 = sum(qk[i]^2 for qk in q; init = zero(T))
         r[i] = s[i]^α - q2
-        gs[i] = α * s[i]^(α - 1) / r[i] + _mu_p(p[i]) / s[i]
+        gs[i] = α * s[i]^(α - 1) / r[i] + MultiGridBarrier._ep_mu(p[i]) / s[i]
     end
     (; q, s, r, gs)
 end

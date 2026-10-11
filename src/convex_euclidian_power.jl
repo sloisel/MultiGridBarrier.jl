@@ -8,6 +8,11 @@
 # These functor structs encode compile-time constants (NZ, IDX) as type parameters
 # so the GPU compiler can resolve all dimensions without heap allocation.
 
+# Coefficient μ(p) of -log s in the barrier -log(s^(2/p) - ‖q‖²) - μ(p) log s of
+# s ≥ ‖q‖^p: the slice t = 1 of the Roy–Xiao power-cone barrier (μ = 1 - 1/p, parameter
+# at most 3), except at p = 2, where -log(s - ‖q‖²) has parameter 1.
+_ep_mu(p::T) where {T} = p == 2 ? zero(T) : one(T) - inv(p)
+
 """
     _ep_get_z_and_parts(Ax, bx, idx, y, nz_m1_val)
 
@@ -379,9 +384,11 @@ vertex via broadcasting (see [`Convex`](@ref)).
 
 # Mathematical Details
 The barrier function is `-log(s^(2/p) - ‖q‖²) - μ(p)*log(s)`,
-where μ(p) = 0 if p∈{1,2}, 1 if p<2, 2 if p>2. In particular:
+where μ(p) = 1 - 1/p, except μ(2) = 0. For p ≠ 2 this is the slice `t = 1` of the
+3-logarithmically homogeneous barrier `-log(s^(2/p) t^(2-2/p) - ‖q‖²) - (1-1/p) log s - (1/p) log t`
+of the power cone (Roy and Xiao), so its parameter is at most 3. In particular:
 - For p = 1: `-log(s² - ‖q‖²)`
-- For p = 2: `-log(s - ‖q‖²)`
+- For p = 2: `-log(s - ‖q‖²)`, the barrier of the epigraph of `‖q‖²` (parameter 1)
 
 # Examples
 ```julia
@@ -420,9 +427,7 @@ function convex_Euclidian_power(::Type{T}=Float64;
         "[q; s] has nz = $nz components"))
 
     # Pre-compute mu grid on CPU (eliminates conditional in GPU barrier)
-    # mu = 0 for p=1 or p=2, mu = 1 for p<2, mu = 2 for p>2
-    mu_func(p0) = (p0 == 2 || p0 == 1) ? T(0) : (p0 < 2 ? T(1) : T(2))
-    mu_grid = map_rows(p_val -> mu_func(T(p_val)), p_grid)
+    mu_grid = map_rows(p_val -> _ep_mu(T(p_val)), p_grid)
 
     # Compile-time constant for static pop operations
     nz_m1_val = Val(nz - 1)
@@ -494,9 +499,10 @@ function convex_Euclidian_power(::Type{T}=Float64;
         slack_f,
         (A_grid, b_grid, p_grid, mu_grid),  # args tuple - includes pre-computed μ values
         input_spec,
-        # Conic barrier parameter (pd_solve): F(y/t) - ν log t with ν = 2 + μ + 1/p is the
-        # power-cone barrier of exponent 1/p plus (μ - 1 + 1/p)(-log s), a convex,
-        # logarithmically homogeneous barrier whose slice t = 1 is the barrier above.
+        # Conic barrier parameter (pd_solve): F(y/t) - ν log t with ν = 2 + μ + 1/p is
+        # the power-cone barrier of exponent 1/p (ν = 3) when p ≠ 2; at p = 2 it is the
+        # rotated second-order cone barrier plus (1/2)(-log t) (ν = 5/2). Its slice
+        # t = 1 is the barrier above.
         T(2) .+ mu_grid .+ one(T) ./ p_grid
     )
 end
