@@ -17,10 +17,17 @@
 # directions with Δt = 0) follows from F_k's value, gradient and Hessian, ν_k and (*); no
 # conjugate barrier and no dual-cone oracle is used.
 #
+# The barrier is the average θ Σ_k F̃_k of the node barriers over the n barrier nodes, θ = 1/n,
+# as in mgb_solve, so that the central point at μ minimizes cᵀx/μ + θ Σ_k F_k(Gx + a), the duality
+# gap on the central path is ϑ̄μ with ϑ̄ = θ Σ_k ν_k the mean of the ν_k, and μ is 1/t for the
+# barrier parameter t of mgb_solve; μ does not depend on the mesh. The computations work with
+# the coefficient θμ of each node barrier, written μθ; μ itself is what the log, the history
+# and `SOL_main.μ` report.
+#
 # Unknowns: x (MGB's fine-level coordinates), the cone variables y (one N-vector per node,
 # N = number of rows of D) and the dual λ̃ = (λ, λ_t) (one (N+1)-vector per node). The
 # iterates satisfy
-#     y − G x − a = r_p,  Gᵀλ = c − r_d,  λ̃_k ≈ −μ ∇F̃_k(ũ_k),
+#     y − G x − a = r_p,  Gᵀλ = c − r_d,  λ̃_k ≈ −θμ ∇F̃_k(ũ_k),
 # A strictly feasible start has r_p = 0 throughout. An infeasible start takes y from a
 # per-node phase I; the predictor and the centering step both remove r_p, so the first
 # accepted combined step lands on y = Gx + a. The dual residual r_d shrinks with μ.
@@ -151,7 +158,7 @@ function _pd_data(prob::MGBProblem{T}, probd, dev::Device, barrier_nodes) where 
     (; dev, G, Gt, a, c, c0, R, g = probd.g, nodes, sel = seld, ν = _pd_to_device(dev, ν),
        νsum = sum(ν), argp, host_argp, m, Dops = Md.D_fine, Rop = Md.R_fine[end],
        Rlevels = Md.R_fine, Rh, Rfh = M.R_fine,
-       F = Q.barrier, Fco = Q.cobarrier, slack = Q.slack, N, n)
+       F = Q.barrier, Fco = Q.cobarrier, slack = Q.slack, N, n, θ = inv(T(n)))
 end
 
 _pd_nodal(::Val{N}, v::AbstractVector{T}) where {N,T} = collect(reinterpret(SVector{N,T}, v))
@@ -480,7 +487,8 @@ function _pd_levels(P)
     [(; T = _pd_to_device(P.dev, Ti), R = P.Rlevels[i]) for (i, Ti) in enumerate(maps)]
 end
 
-# The Newton step for φ(x) = cᵀx/μ₀ + Σ_k F_k((Gx + a)_k) restricted to range T: Δx = T Δy with
+# The Newton step for φ(x) = cᵀx/(θμ₀) + Σ_k F_k((Gx + a)_k), n times the averaged barrier
+# function, restricted to range T: Δx = T Δy with
 # Tᵀ M T Δy = −Tᵀ ∇φ(x), M the fine Newton matrix. The level matrices are small except near the
 # top of the hierarchy, and are factored afresh at every step (they are not reused).
 function _pd_level_step(::CPUDevice, P, H, level, grad)
@@ -529,17 +537,17 @@ function _pd_solve(K::_PDFactor, b::AbstractVecOrMat; refine::Bool = false)
     y
 end
 
-# Solve  Δλ̃ + μ H̃ (Δy, 0) = ρ̃,  GᵀΔλ = r̂_d,  Δy − GΔx = r̂_p  (r̂ = nothing means 0):
-#     μ M Δx = Gᵀρ − μ GᵀH r̂_p − r̂_d.
+# Solve  Δλ̃ + θμ H̃ (Δy, 0) = ρ̃,  GᵀΔλ = r̂_d,  Δy − GΔx = r̂_p  (r̂ = nothing means 0):
+#     θμ M Δx = Gᵀρ − θμ GᵀH r̂_p − r̂_d,  with θμ = S.μθ.
 function _pd_direction(P, S, ρ, r̂d = nothing, r̂p = nothing; refine::Bool = false)
     ρy = map(pop, ρ)
     rhs = _pd_Gt(P, ρy)
-    r̂p === nothing || (rhs .-= S.μ .* _pd_Gt(P, S.H .* r̂p))
+    r̂p === nothing || (rhs .-= S.μθ .* _pd_Gt(P, S.H .* r̂p))
     r̂d === nothing || (rhs .-= r̂d)
-    Δx = _pd_solve(S.K, rhs; refine) ./ S.μ
+    Δx = _pd_solve(S.K, rhs; refine) ./ S.μθ
     Δy = _pd_G(P, Δx)
     r̂p === nothing || (Δy = Δy .+ r̂p)
-    Δλ = ρ .- S.μ .* map((H̃, d) -> H̃ * vcat(d, SVector(zero(eltype(d)))), S.H̃, Δy)
+    Δλ = ρ .- S.μθ .* map((H̃, d) -> H̃ * vcat(d, SVector(zero(eltype(d)))), S.H̃, Δy)
     (; Δx, Δy, Δλ)
 end
 
@@ -556,16 +564,16 @@ end
 function _pd_directions(P, S, specs...)
     rhs = map(specs) do (ρ, r̂d, r̂p)
         r = _pd_Gt(P, map(pop, ρ))
-        r̂p === nothing || (r .-= S.μ .* _pd_Gt(P, S.H .* r̂p))
+        r̂p === nothing || (r .-= S.μθ .* _pd_Gt(P, S.H .* r̂p))
         r̂d === nothing || (r .-= r̂d)
         r
     end
-    X = _pd_solve(S.K, _pd_hcat(rhs)) ./ S.μ
+    X = _pd_solve(S.K, _pd_hcat(rhs)) ./ S.μθ
     map(enumerate(specs)) do (j, (ρ, r̂d, r̂p))
         Δx = X[:, j]
         Δy = _pd_G(P, Δx)
         r̂p === nothing || (Δy = Δy .+ r̂p)
-        Δλ = ρ .- S.μ .* map((H̃, d) -> H̃ * vcat(d, SVector(zero(eltype(d)))), S.H̃, Δy)
+        Δλ = ρ .- S.μθ .* map((H̃, d) -> H̃ * vcat(d, SVector(zero(eltype(d)))), S.H̃, Δy)
         (; Δx, Δy, Δλ)
     end
 end
@@ -576,28 +584,28 @@ _pd_zero_direction(d) = (; Δx = zero(d.Δx), Δy = zero.(d.Δy), Δλ = zero.(d
 # centering: μ fixed). Along point + α d + α² d₂ the centrality condition then holds to O(α³).
 function _pd_adjustment(P, S, y, Δy; prediction::Bool)
     D3 = _pd_dder3(P, y, Δy, S.H)
-    μ = S.μ
+    μθ = S.μθ
     if prediction
-        _pd_map((H̃k, Δyk, D3k) -> μ * (H̃k * vcat(Δyk, SVector(zero(eltype(Δyk))))) - (μ / 2) * D3k,
+        _pd_map((H̃k, Δyk, D3k) -> μθ * (H̃k * vcat(Δyk, SVector(zero(eltype(Δyk))))) - (μθ / 2) * D3k,
                 S.H̃, Δy, D3)
     else
-        _pd_map(D3k -> -(μ / 2) * D3k, D3)
+        _pd_map(D3k -> -(μθ / 2) * D3k, D3)
     end
 end
 
 # ---------------------------------------------------------------------------------------
 # Neighbourhood of the central path and the curve search
 
-# Per-node proximity max_k ‖λ̃_k/μ + ∇F̃_k(ũ_k)‖ in the norm of ∇²F̃_k(ũ_k)^+ (Hypatia's
-# neighbourhood), after Hypatia's cheap tests; `nothing` if (y, λ̃) is outside.
+# Per-node proximity max_k ‖λ̃_k/(θμ) + ∇F̃_k(ũ_k)‖ in the norm of ∇²F̃_k(ũ_k)^+ (Hypatia's
+# neighbourhood), with μ = ⟨λ̃, ũ⟩/ϑ̄, after Hypatia's cheap tests; `nothing` if (y, λ̃) is outside.
 function _pd_proximity(P, y, λ, prox_bound::T) where {T}
     F0, F1, F2 = P.F[1], P.F[2], P.F[3]
     _pd_all(P.dev, (yk, ak) -> isfinite(F0(ak..., yk)), y, P.argp) || return nothing
     share = map((yk, lk) -> dot(yk, pop(lk)) + lk[end], y, λ)
-    μ = sum(share) / P.νsum
-    μ > eps(T) || return nothing
+    μθ = sum(share) / P.νsum                      # θμ = θ⟨λ̃, ũ⟩/ϑ̄
+    μθ > eps(T) || return nothing
     central = function (sk, νk)
-        ρk = sk / (νk * μ)
+        ρk = sk / (νk * μθ)
         ρk >= 0.01 && νk * (ρk - 1)^2 <= prox_bound^2
     end
     _pd_all(P.dev, central, share, P.ν) || return nothing
@@ -606,7 +614,7 @@ function _pd_proximity(P, y, λ, prox_bound::T) where {T}
         Hk = _pd_sq(SVector(F2(ak..., yk)))
         (all(isfinite, gk) && all(isfinite, Hk)) || return T(Inf)
         g̃, H̃, tdeg = _pd_homog(yk, gk, Hk, νk)
-        ψ = lk / μ + g̃
+        ψ = lk / μθ + g̃
         dot(ψ, _pd_pinv_mul(H̃, Qk, tdeg, ψ))
     end
     worst = _pd_maxle(P.dev, prox2, prox_bound^2, y, λ, P.Qn, P.ν, P.argp)
@@ -714,10 +722,10 @@ _pd_restore_dual(P, S, λ, rd) = λ .+ _pd_direction(P, S, zero.(λ), rd; refine
 
 # The dual certificate at (y, λ): exact equilibrium, then the smallest valid homogenizing
 # component per node, and the dual objective and primal feasibility it gives.
-function _pd_certify(P, S, y, x, λ, rd, μ)
+function _pd_certify(P, S, y, x, λ, rd, μθ)
     λr = _pd_restore_dual(P, S, λ, rd)
     λry = map(lk -> pop(lk), λr)
-    bounds = _pd_support_bounds(P, y, λry, inv(μ))
+    bounds = _pd_support_bounds(P, y, λry, inv(μθ))       # with the node parameter θμ
     nfail = count(bk -> !bk[1], bounds)
     dual_ok = nfail == 0
     λ̂ = dual_ok ? map(bk -> vcat(bk[3], SVector(bk[2])), bounds) : λr
@@ -797,8 +805,12 @@ second-order correction of each built from the third derivative of the barrier. 
 searches along the curve
 ``\alpha \mapsto \text{point} + \alpha\,\text{pred} + \alpha^2\,\text{pred}_2 + (1-\alpha)\,\text{cent} + (1-\alpha)^2\,\text{cent}_2``
 for the largest ``\alpha`` that stays in the per-node neighbourhood
-``\max_k \|\lambda_k/\mu + \nabla\tilde F_k(\tilde u_k)\| \le`` `prox` (the "combined"
-stepper of Hypatia). A dual vector ``\lambda`` is carried along; it costs nothing beyond one
+``\max_k \|\lambda_k/(\theta\mu) + \nabla\tilde F_k(\tilde u_k)\| \le`` `prox` (the "combined"
+stepper of Hypatia). As in `mgb_solve`, the barrier is the average of the node barriers over the
+``n`` barrier nodes, with the weight ``\theta = 1/n``: the central point at ``\mu`` minimizes
+``c^T x/\mu + \theta\sum_k F_k((Dz)_k)``, so that ``\mu = 1/t`` for the barrier parameter ``t``
+of `mgb_solve`, and the duality gap on the central path is ``\bar\vartheta\mu``, where
+``\bar\vartheta`` is the mean of the parameters ``\nu_k``. A dual vector ``\lambda`` is carried along; it costs nothing beyond one
 product per node, and it gives the per-node neighbourhood and the certificate.
 
 The initial centering at the first barrier parameter sweeps the multigrid hierarchy of the
@@ -857,7 +869,8 @@ log, and `sol.SOL_main` holds the diagnostics: `objective`, `dual_objective`, `g
 `certified` (whether `dual_objective` is a proven lower bound and the primal point is
 strictly feasible, so that `gap` bounds the error in the objective), `λ` (one vector per
 barrier node: the dual of ``(Dz)_k`` and of the homogenizing coordinate), `primal_residual`,
-`dual_residual`, `μ` (the final barrier parameter), `iterations`, `factorizations`,
+`dual_residual`, `μ` (the final barrier parameter, in the scale of the averaged barrier above),
+`iterations`, `factorizations`,
 `centering_steps` and `centering_levels` (the Newton steps of the initial centering, in all and
 per level from the coarsest), `finalize_steps`, `status` (`:converged`), `start` and `history`.
 `sol.SOL_feasibility` is `nothing`.
@@ -946,9 +959,11 @@ function _pd_iterate(prob, P, x, y, rp, g, H, used_start, tol::T, maxit, order, 
     K = _pd_factor(P, H)
     b = _pd_Gt(P, g)
     Mb = _pd_solve(K, b)
-    μ0 = -dot(P.c, Mb) / dot(b, Mb)
-    (isfinite(μ0) && μ0 > 0) || (μ0 = one(T))
-    # Initial centering: damped Newton steps on φ(x) = cᵀx/μ₀ + Σ_k F_k(G x + a + r_p) until
+    # the node coefficient θμ₀ minimizing the decrement at the start, or μ₀ = 1 if it is not positive
+    μθ0 = -dot(P.c, Mb) / dot(b, Mb)
+    (isfinite(μθ0) && μθ0 > 0) || (μθ0 = P.θ)
+    # Initial centering: damped Newton steps on φ(x) = cᵀx/(θμ₀) + Σ_k F_k(G x + a + r_p), n times
+    # the averaged barrier function, until
     # the Newton decrement is below 1/4. For an infeasible start the residual r_p = y − Gx − a
     # of the per-node phase I is held in the shift a + r_p, which is strictly feasible at x = 0,
     # and the first predictor step removes it afterwards; without the centering, the dual
@@ -978,7 +993,7 @@ function _pd_iterate(prob, P, x, y, rp, g, H, used_start, tol::T, maxit, order, 
         for lev in 1:nlev
             level = lev < nlev ? maps[lev] : nothing
             for _ in 1:500
-                grad = P.c ./ μ0 .+ _pd_Gt(P, g)
+                grad = P.c ./ μθ0 .+ _pd_Gt(P, g)
                 if level === nothing
                     Kcurrent || (K = _pd_factor(P, H, K); nfine += 1; Kcurrent = true)
                     Δx = -_pd_solve(K, grad)
@@ -989,7 +1004,7 @@ function _pd_iterate(prob, P, x, y, rp, g, H, used_start, tol::T, maxit, order, 
                 δ <= T(0.25) && break
                 # backtracking (Armijo) line search on φ, as mgb_solve does: far from the
                 # centre it takes much longer steps than the damping 1/(1 + δ)
-                φ0 = dot(P.c, x) / μ0 + sum(_pd_F0(P, y))
+                φ0 = dot(P.c, x) / μθ0 + sum(_pd_F0(P, y))
                 slope = dot(grad, Δx)
                 step = one(T)
                 local ynew
@@ -997,7 +1012,7 @@ function _pd_iterate(prob, P, x, y, rp, g, H, used_start, tol::T, maxit, order, 
                     ynew = a_eff .+ _pd_G(P, x .+ step .* Δx)
                     F0new = _pd_F0(P, ynew)
                     if all(isfinite, F0new) &&
-                       dot(P.c, x .+ step .* Δx) / μ0 + sum(F0new) <= φ0 + step * slope / 4
+                       dot(P.c, x .+ step .* Δx) / μθ0 + sum(F0new) <= φ0 + step * slope / 4
                         break
                     end
                     step /= 2
@@ -1015,9 +1030,9 @@ function _pd_iterate(prob, P, x, y, rp, g, H, used_start, tol::T, maxit, order, 
             end
         end
     end
-    λ = _pd_map((yk, gk, Hk, νk, m0) -> -m0 * _pd_homog(yk, gk, Hk, νk)[1], y, g, H, P.ν, μ0)
-    printlog("pd_solve: ", P.n, " barrier nodes, ", length(x), " unknowns, ν = ", P.νsum,
-             ", μ₀ = ", μ0, ", start = ", used_start, ", initial centering: ", ncenter, " damped Newton steps",
+    λ = _pd_map((yk, gk, Hk, νk, m0) -> -m0 * _pd_homog(yk, gk, Hk, νk)[1], y, g, H, P.ν, μθ0)
+    printlog("pd_solve: ", P.n, " barrier nodes, ", length(x), " unknowns, ϑ̄ = ", P.θ * P.νsum,
+             ", μ₀ = ", μθ0 / P.θ, ", start = ", used_start, ", initial centering: ", ncenter, " damped Newton steps",
              length(levels) > 1 ? string(" on ", length(levels), " levels (", join(levels, ", "), ")") : "")
 
     history = NamedTuple[]
@@ -1029,21 +1044,21 @@ function _pd_iterate(prob, P, x, y, rp, g, H, used_start, tol::T, maxit, order, 
     istart = 1
     uncertified_tries = 0
     status, certified, iterations, nfact = :iteration_limit, false, 0, 1
-    gap0 = P.νsum * μ0
+    gap0 = P.νsum * μθ0
     objective = dual_objective = T(NaN)
     λ̂ = λ
     rnorm(v) = isempty(v) ? zero(T) : maximum(vk -> maximum(abs, vk), v)
-    # μ, hom and S are those of the last iteration once the loop has ended
-    μ = μ0
+    # μθ, hom and S are those of the last iteration once the loop has ended
+    μθ = μθ0
     hom = _pd_map(_pd_homog, y, g, H, P.ν)
-    S = (; μ, K, H, H̃ = map(h -> h[2], hom))
+    S = (; μθ, K, H, H̃ = map(h -> h[2], hom))
     for it in 0:maxit
         yλ = map((yk, lk) -> dot(yk, pop(lk)) + lk[end], y, λ)
-        μ = sum(yλ) / P.νsum
+        μθ = sum(yλ) / P.νsum                    # θμ, with μ = ⟨λ̃, ũ⟩/ϑ̄
         λy = map(lk -> pop(lk), λ)
         rd = P.c - _pd_Gt(P, λy)
         objective = dot(P.c, x) + P.c0
-        gap = P.νsum * μ
+        gap = P.νsum * μθ
         pres = rnorm(rp) / (1 + rnorm(P.a))
         dres = norm(rd, Inf) / (1 + norm(P.c, Inf))
         if it > 0
@@ -1065,7 +1080,7 @@ function _pd_iterate(prob, P, x, y, rp, g, H, used_start, tol::T, maxit, order, 
         t0 = tic()
         hom = _pd_map(_pd_homog, y, g, H, P.ν)
         toc!(:barrier, t0)
-        S = (; μ, K, H, H̃ = map(h -> h[2], hom))
+        S = (; μθ, K, H, H̃ = map(h -> h[2], hom))
         pbar === nothing || update!(pbar, Int(floor(1000000 * clamp(log(gap0 / max(gap, eps(T))) /
                                                    log(gap0 / (tol * max(1, abs(objective)))), 0, 1))))
 
@@ -1073,12 +1088,12 @@ function _pd_iterate(prob, P, x, y, rp, g, H, used_start, tol::T, maxit, order, 
         if gap <= tol * max(1, abs(objective)) && pres <= tol
             # exact equilibrium, then the smallest valid homogenizing component per node
             tc = tic()
-            cert = _pd_certify(P, S, y, x, λ, rd, μ)
+            cert = _pd_certify(P, S, y, x, λ, rd, μθ)
             λ̂, dual_objective = cert.λ̂, cert.dual_objective
             dual_ok, primal_ok = cert.dual_ok, cert.primal_ok
             certified = primal_ok && dual_ok && objective - dual_objective <= tol * max(1, abs(objective))
             toc!(:certificate, tc)
-            printlog(it, "  μ=", _pd_r(μ), "  gap=", _pd_r(gap), "  objective=", objective,
+            printlog(it, "  μ=", _pd_r(μθ / P.θ), "  gap=", _pd_r(gap), "  objective=", objective,
                      "  certified gap=", _pd_r(objective - dual_objective),
                      "  primal feasible=", primal_ok, "  dual in cone=", dual_ok)
             if certified
@@ -1103,7 +1118,7 @@ function _pd_iterate(prob, P, x, y, rp, g, H, used_start, tol::T, maxit, order, 
         # Both directions remove the primal residual, so that an accepted combined step
         # (weights α and 1 − α) lands on y = Gx + a and the iteration is feasible from then on.
         t0 = tic()
-        cent, pred = _pd_directions(P, S, (-λ .- μ .* map(h -> h[1], hom), nothing, -rp),
+        cent, pred = _pd_directions(P, S, (-λ .- μθ .* map(h -> h[1], hom), nothing, -rp),
                                           (-λ, rd, -rp))
         toc!(:directions, t0)
         if order >= 2
@@ -1135,16 +1150,16 @@ function _pd_iterate(prob, P, x, y, rp, g, H, used_start, tol::T, maxit, order, 
         y = P.a .+ _pd_G(P, x) .+ rp
         λ = step.λ
         iterations += 1
-        push!(history, (; μ, gap, objective, primal_residual = pres, dual_residual = dres,
+        push!(history, (; μ = μθ / P.θ, gap, objective, primal_residual = pres, dual_residual = dres,
                           α = step.α, kind = step.kind, prox = step.prox))
-        printlog(it, "  μ=", _pd_r(μ), "  gap=", _pd_r(gap), "  objective=", objective,
+        printlog(it, "  μ=", _pd_r(μθ / P.θ), "  gap=", _pd_r(gap), "  objective=", objective,
                  "  primal res=", _pd_r(pres), "  dual res=", _pd_r(dres), "  α=", step.α,
                  "  ", step.kind, "  prox=", _pd_r(step.prox))
     end
     pbar === nothing || update!(pbar, 1000000)
     # Finalize: centering steps at the final μ, so that the returned point lies on the central
     # path and the gradient of the barrier at it is the dual, as for mgb_solve. Each step is the
-    # Newton step for λ̃ + μ∇F̃ = 0 at fixed μ, shortened to the largest of 1, 1/2, 1/4, ... that
+    # Newton step for λ̃ + θμ∇F̃ = 0 at fixed μ, shortened to the largest of 1, 1/2, 1/4, ... that
     # lowers the per-node proximity; the loop stops at proximity 1e-8, or when no step lowers it
     # (the roundoff floor of the Newton system at the end of the path).
     nfinal = 0
@@ -1155,7 +1170,7 @@ function _pd_iterate(prob, P, x, y, rp, g, H, used_start, tol::T, maxit, order, 
         while cur !== nothing && cur > T(1e-8) && nfinal < 20
             # the step also restores the equilibrium Gᵀλ = c
             rdc = P.c - _pd_Gt(P, map(lk -> pop(lk), λ))
-            d = _pd_direction(P, S, -λ .- μ .* map(h -> h[1], hom), rdc,
+            d = _pd_direction(P, S, -λ .- μθ .* map(h -> h[1], hom), rdc,
                               all(iszero, rp) ? nothing : -rp; refine = true)
             α = one(T)
             found = false
@@ -1185,21 +1200,21 @@ function _pd_iterate(prob, P, x, y, rp, g, H, used_start, tol::T, maxit, order, 
                 Kfresh = false
             end
             hom = _pd_map(_pd_homog, y, g, H, P.ν)
-            μ = sum(map((yk, lk) -> dot(yk, pop(lk)) + lk[end], y, λ)) / P.νsum
-            S = (; μ, K, H, H̃ = map(h -> h[2], hom))
+            μθ = sum(map((yk, lk) -> dot(yk, pop(lk)) + lk[end], y, λ)) / P.νsum
+            S = (; μθ, K, H, H̃ = map(h -> h[2], hom))
             printlog("pd_solve: finalize ", nfinal, "  α=", α, "  proximity=", _pd_r(cur),
                      "  dual res=", _pd_r(norm(rdc, Inf) / (1 + norm(P.c, Inf))))
         end
         if !Kfresh                      # the certificate needs the factorization at the point
             K = _pd_factor(P, H, K); nfact += 1
-            S = (; μ, K, H, H̃ = map(h -> h[2], hom))
+            S = (; μθ, K, H, H̃ = map(h -> h[2], hom))
         end
         toc!(:finalize, tf)
         # the certificate at the finalized point; the earlier one is kept if it was better
         objective = dot(P.c, x) + P.c0
         rdf = P.c - _pd_Gt(P, map(lk -> pop(lk), λ))
         tc = tic()
-        cert = _pd_certify(P, S, y, x, λ, rdf, μ)
+        cert = _pd_certify(P, S, y, x, λ, rdf, μθ)
         toc!(:certificate, tc)
         if cert.dual_ok && (cert.dual_objective >= dual_objective || !certified)
             λ̂, dual_objective = cert.λ̂, cert.dual_objective
@@ -1220,7 +1235,7 @@ function _pd_iterate(prob, P, x, y, rp, g, H, used_start, tol::T, maxit, order, 
     λy = map(lk -> pop(lk), λ̂)
     dual_residual = norm(P.c - _pd_Gt(P, λy), Inf) / (1 + norm(P.c, Inf))
     z = reshape(vec(P.g) .+ P.R * x, size(P.g))
-    SOL_main = (; objective, dual_objective, gap = objective - dual_objective, certified, λ = λ̂, μ,
+    SOL_main = (; objective, dual_objective, gap = objective - dual_objective, certified, λ = λ̂, μ = μθ / P.θ,
                   primal_residual = rnorm(rp) / (1 + rnorm(P.a)), dual_residual, iterations,
                   factorizations = nfact + nfine, centering_steps = ncenter, centering_levels = levels,
                   finalize_steps = nfinal, status, start = used_start, history,
@@ -1231,7 +1246,7 @@ function _pd_iterate(prob, P, x, y, rp, g, H, used_start, tol::T, maxit, order, 
         pr = SOL_main.primal_residual
         infeasible = pr > sqrt(tol)
         msg = "Convergence failure in pd_solve (status $status after $iterations iterations; " *
-              "duality measure $(_pd_r(P.νsum * (isempty(history) ? μ0 : last(history).μ))), " *
+              "duality measure $(_pd_r(isempty(history) ? gap0 : last(history).gap)), " *
               "relative primal residual $(_pd_r(pr)))" *
               (infeasible ? ". The primal residual did not vanish: the problem appears to be " *
                             "infeasible (pd_solve has no infeasibility certificate)" : "") *

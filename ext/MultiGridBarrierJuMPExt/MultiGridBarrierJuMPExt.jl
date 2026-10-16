@@ -1247,11 +1247,9 @@ function _dual_env(m::MGBModel{T}) where {T}
     w = Vector{T}(m.geometry.w)
     mcount = count(!iszero, w)
     sm = m.sol.SOL_main
-    if _pd_solution(m)               # pd_solve
-        t = inv(T(sm.μ)); bw = one(T)
-    else                             # mgb_solve
-        t = T(last(sm.ts)); bw = inv(T(mcount))
-    end
+    # both solvers average the barrier over the mcount barrier nodes; pd_solve reports μ = 1/t
+    t = _pd_solution(m) ? inv(T(sm.μ)) : T(last(sm.ts))
+    bw = inv(T(mcount))
     # dens: μ per unit of -∂β/∂slack; ind: bw/t, the reaction-assembly weight
     dens = [iszero(wi) ? zero(T) : bw / (t * wi) for wi in w]
     ind = [iszero(wi) ? zero(T) : bw / t for wi in w]
