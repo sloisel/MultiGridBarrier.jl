@@ -36,6 +36,14 @@ preferred-citation:
   doi: "10.1007/s00211-025-01508-0"
 references:
   - type: article
+    title: "Algorithm MGB to solve highly nonlinear elliptic PDEs in Õ(1) Newton steps"
+    authors:
+      - family-names: Loisel
+        given-names: Sébastien
+    journal: "SIAM Journal on Optimization"
+    year: 2026
+    notes: "To appear"
+  - type: article
     title: "Efficient algorithms for solving the p-Laplacian in polynomial time"
     authors:
       - family-names: Loisel

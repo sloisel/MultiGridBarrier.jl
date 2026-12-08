@@ -147,6 +147,8 @@ This package implements and builds on a growing line of work on barrier methods 
 convex problems in function spaces. If you use it in your research, please cite the
 paper(s) most relevant to your work:
 
+- S. Loisel, *Algorithm MGB to solve highly nonlinear elliptic PDEs in Õ(1) Newton
+  steps*, SIAM Journal on Optimization, to appear.
 - S. Loisel, *The Algebraic Multi-Grid-Barrier Method for Solving p-Laplace and
   Other Convex Optimization Problems*, Proceedings of the 29th International
   Conference on Domain Decomposition Methods, 2026.
