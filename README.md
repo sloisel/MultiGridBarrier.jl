@@ -10,12 +10,21 @@
   <img src="docs/src/assets/hero.gif" alt="A nonsmooth p-Laplace solution computed with MultiGridBarrier.jl" width="460">
 </p>
 
-**Quasi-optimal solvers for convex variational problems.** `MultiGridBarrier.jl` solves
+**Interior-point solvers for convex variational problems.** `MultiGridBarrier.jl` solves
 nonlinear PDEs and boundary-value problems, including the *nonsmooth* ones that defeat most
-solvers: the p-Laplacian for every `p ∈ [1, ∞]`, total variation, and obstacle problems. The **multigrid barrier method** couples an
-interior-point (barrier) method with a multigrid hierarchy to reach near-linear cost where that is
-provably achievable. Finite elements in 1D/2D/3D (simplicial `P_k` and tensor-product `Q_k`) and
-Chebyshev spectral discretizations, with optional CUDA GPU acceleration.
+solvers: the p-Laplacian for every `p ∈ [1, ∞]`, total variation, and obstacle problems. It has
+two solvers:
+
+- **`pd_solve`**, a primal-dual path-following method with predictor-corrector steps and per-node
+  neighbourhoods of the central path. It works on the fine grid, typically takes 10 to 20 Newton
+  steps with little dependence on the mesh size, starts from infeasible data, and returns a
+  certified duality gap. It is the default of the JuMP front end.
+- **`mgb_solve`**, the **multigrid barrier method**, its predecessor, which couples a barrier
+  method with a multigrid hierarchy. It is quasi-optimal under regularity conditions, as the
+  papers below prove.
+
+Finite elements in 1D/2D/3D (simplicial `P_k` and tensor-product `Q_k`) and Chebyshev spectral
+discretizations, with optional CUDA GPU acceleration for both solvers.
 
 ## Install and quickstart
 
@@ -23,10 +32,13 @@ Chebyshev spectral discretizations, with optional CUDA GPU acceleration.
 using Pkg; Pkg.add(["MultiGridBarrier", "PyPlot"])
 
 using MultiGridBarrier, PyPlot                    # PyPlot enables the plotting extension
-geom = fem2d_P2()                                 # a 2D P2 triangular mesh
-sol  = mgb_solve(assemble(amg(geom); p = 1.0))    # solve a (nonsmooth) p = 1 problem
+geom = fem2d_P2()                                       # a 2D P2 triangular mesh
+sol  = pd_solve(assemble(single_grid(geom); p = 1.0))   # solve a (nonsmooth) p = 1 problem
 plot(sol)
 ```
+
+The multigrid barrier method solves the same problem on an algebraic multigrid hierarchy:
+`mgb_solve(assemble(amg(geom); p = 1.0))`.
 
 `p = 1` is the hardest, nonsmooth case; larger `p` gives smoother problems. Swap `fem2d_P2()` for
 `fem2d()`, `fem3d()`, `fem2d_P1()`, `spectral1d()`, `spectral2d()`, or `fem1d(; nodes)`.
@@ -37,7 +49,8 @@ plot(sol)
   obstacle-type constraints, and other convex functionals.
 - **Discretizations:** finite elements in 1D/2D/3D (simplicial `P1`/`P2` and tensor-product `Q_k`),
   plus Chebyshev spectral elements; all isoparametric.
-- **Solver:** an algebraic-multigrid hierarchy (`amg`) driving a barrier (interior-point) method.
+- **Solvers:** the primal-dual method `pd_solve` on a single grid (`single_grid`), and the
+  multigrid barrier method `mgb_solve` on an algebraic-multigrid hierarchy (`amg`).
 - **Python-optional:** the solver core has no Python dependency. Plotting (`using PyPlot`:
   matplotlib in 1D/2D, PyVista in 3D) and the `pyamg` prolongators (`using PyCall`) are
   opt-in extensions.
@@ -59,8 +72,8 @@ plot(sol)
 
 ## Bibliography
 
-This package implements and builds on a growing line of work on barrier methods for convex problems
-in function spaces. If you use it in your research, please cite the paper(s) most relevant to your
+This package implements and builds on a growing line of work on interior-point methods for convex
+problems in function spaces. If you use it in your research, please cite the paper(s) most relevant to your
 work:
 
 - S. Loisel, *Algorithm MGB to solve highly nonlinear elliptic PDEs in Õ(1) Newton steps*, SIAM

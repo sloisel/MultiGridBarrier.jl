@@ -380,7 +380,7 @@ This is the fundamental constraint for p-Laplace problems where we need
 # Returns
 A `Convex{T}` whose `args` carry the pre-computed fine parameter grids
 (`A`, `b`, `p`, `μ`); the barrier functors receive `(args_rows..., y)` per
-vertex via broadcasting (see [`Convex`](@ref)).
+vertex via broadcasting (see `Convex`).
 
 # Mathematical Details
 The barrier function is `-log(s^(2/p) - ‖q‖²) - μ(p)*log(s)`,

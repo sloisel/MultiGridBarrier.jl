@@ -16,26 +16,27 @@ Every problem is solved with the same four-step pattern:
 1. **Build a single-level `Geometry`** with one of the mesh constructors (`fem1d`,
    `fem2d`, `fem2d_P1`, `fem2d_P2`, `fem3d`, `spectral1d`, `spectral2d`). These take only
    mesh inputs — no `L`, no hierarchy.
-2. **Attach a multigrid hierarchy** with `amg(geom)` (algebraic multigrid). Returns a
-   `MultiGrid`.
+2. **Attach a hierarchy**: `single_grid(geom)` (one level, for `pd_solve`) or
+   `amg(geom)` (algebraic multigrid, for `mgb_solve`). Either returns a `MultiGrid`.
 3. **Assemble** the problem with `assemble(mg; kwargs...)`, returning an `MGBProblem`.
-4. **Solve** with `mgb_solve(prob; kwargs...)`.
+4. **Solve** with `pd_solve(prob; kwargs...)`, the primal-dual method, or
+   `mgb_solve(prob; kwargs...)`, the multigrid barrier method.
 
 To solve on a GPU, just load the CUDA extension (`using CUDA, CUDSS_jll`): with a
-functional GPU present, `CUDADevice` becomes the default device and every `mgb_solve`
-runs on the GPU with no code changes — the assembled problem is moved to the device,
+functional GPU present, `CUDADevice` becomes the default device and every `pd_solve` and
+`mgb_solve` runs on the GPU with no code changes — the assembled problem is moved to the device,
 solved there, and the returned `MGBSOL` is moved back to native CPU types. Pass
 `device = CPUDevice`/`CUDADevice` to override per call; see [CUDA](cuda.md).
 
-The same `MGBProblem` can also be solved by `pd_solve(prob)`, a predictor-corrector
-path-following method on the finest grid (no multigrid hierarchy, CPU only). It needs the
-constraint to be conic, which the built-in constraints are; it takes far fewer Newton steps
-(typically 12 to 18 against 50 to 200), starts from infeasible initial data without a
-separate feasibility phase, and returns a certified duality gap in `sol.SOL_main`. It uses
-the levels of a hierarchy only for its initial centering, which sweeps them from the coarsest
-to the finest as `mgb_solve` does; on a single grid that centering is usually faster, so
-build the problem on `single_grid(geom)`, which wraps the mesh in a one-level hierarchy
-without running any AMG coarsening (`amg(geom)` works too):
+The two solvers take the same `MGBProblem`. `pd_solve` is a primal-dual predictor-corrector
+path-following method on the finest grid. It needs the constraint to be conic, which the
+built-in constraints are; it takes far fewer Newton steps than `mgb_solve` (typically 10 to 20
+against 50 to 200), starts from infeasible initial data without a separate feasibility phase,
+and returns a certified duality gap in `sol.SOL_main`. It uses the levels of a hierarchy only
+for its initial centering, which sweeps them from the coarsest to the finest as `mgb_solve`
+does; on a single grid that centering is usually faster, so build the problem on
+`single_grid(geom)`, which wraps the mesh in a one-level hierarchy without running any AMG
+coarsening (`amg(geom)` works too):
 
 ```@example 1
 using MultiGridBarrier
@@ -43,8 +44,13 @@ sol = pd_solve(assemble(single_grid(fem1d(; nodes = collect(range(-1.0, 1.0, len
 sol.SOL_main.iterations, sol.SOL_main.certified, sol.SOL_main.gap
 ```
 
+`mgb_solve`, the multigrid barrier method, needs the multigrid hierarchy: on a single grid
+it runs without multigrid acceleration and is much slower. Most examples on this page use it
+with `amg(geom)`; `pd_solve(assemble(single_grid(geom); ...))` solves each of them too.
+
 If you want a finer mesh than the single-level `geom` provides, refine it first with
-`subdivide(geom, L)` and then attach AMG: `amg(subdivide(geom, L))`. The legacy
+`subdivide(geom, L)` and then attach a hierarchy: `single_grid(subdivide(geom, L))` or
+`amg(subdivide(geom, L))`. The legacy
 `geometric_mg(geom, L)` builds a geometric-subdivision hierarchy instead of AMG; it is
 still available for callers that specifically want geometric transfers.
 

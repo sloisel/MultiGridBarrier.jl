@@ -287,6 +287,29 @@ function _tf_entity_corner_ids(cor, mi::NTuple{d,Int}, inter::Vector{Int}, s::In
     return out
 end
 
+# Canonical position of a face-interior node, invariant under the shared quad
+# face's 8 symmetries, so the two elements sharing the face agree on its global
+# id. `ids` are the 4 face-corner global ids indexed `g(i,j) = ids[1 + i + 2j]`
+# (i = end along the first interior axis, j = end along the second); `(pi, pj)`
+# is the node's interior index (1..k-1) along those two axes. The face corners
+# are distinct in a valid mesh, so: anchor the frame at the minimum-id corner
+# (unique), measure the node from it along each axis, then order the two axes so
+# axis 1 points toward the smaller-id neighbour. The result is an integer
+# encoding of the canonical `(r1, r2)`, base `k+1`.
+@inline function _tf_face_pos(ids, pi::Int, pj::Int, k::Int)
+    g(i, j) = @inbounds ids[1 + i + 2j]
+    i0 = 0; j0 = 0; best = g(0, 0)
+    for j in 0:1, i in 0:1
+        if g(i, j) < best
+            best = g(i, j); i0 = i; j0 = j
+        end
+    end
+    ri = i0 == 0 ? pi : k - pi                  # measure from the min-id corner
+    rj = j0 == 0 ? pj : k - pj
+    g(1 - i0, j0) > g(i0, 1 - j0) && ((ri, rj) = (rj, ri))   # axis 1 toward smaller-id neighbour
+    return ri + rj * (k + 1)
+end
+
 """
     tensor_dofmap(t_corner, k, ::Val{d}) -> t
 
@@ -312,29 +335,6 @@ Supported: **any `k` for `d≤3`** (all of `fem1d`/`fem2d`/`fem3d`). The only ca
 unimplemented is interior grids on shared entities of dimension `≥3` (possible only at
 `d≥4`), which `MultiGridBarrier` does not use.
 """
-# Canonical position of a face-interior node, invariant under the shared quad
-# face's 8 symmetries, so the two elements sharing the face agree on its global
-# id. `ids` are the 4 face-corner global ids indexed `g(i,j) = ids[1 + i + 2j]`
-# (i = end along the first interior axis, j = end along the second); `(pi, pj)`
-# is the node's interior index (1..k-1) along those two axes. The face corners
-# are distinct in a valid mesh, so: anchor the frame at the minimum-id corner
-# (unique), measure the node from it along each axis, then order the two axes so
-# axis 1 points toward the smaller-id neighbour. The result is an integer
-# encoding of the canonical `(r1, r2)`, base `k+1`.
-@inline function _tf_face_pos(ids, pi::Int, pj::Int, k::Int)
-    g(i, j) = @inbounds ids[1 + i + 2j]
-    i0 = 0; j0 = 0; best = g(0, 0)
-    for j in 0:1, i in 0:1
-        if g(i, j) < best
-            best = g(i, j); i0 = i; j0 = j
-        end
-    end
-    ri = i0 == 0 ? pi : k - pi                  # measure from the min-id corner
-    rj = j0 == 0 ? pj : k - pj
-    g(1 - i0, j0) > g(i0, 1 - j0) && ((ri, rj) = (rj, ri))   # axis 1 toward smaller-id neighbour
-    return ri + rj * (k + 1)
-end
-
 function tensor_dofmap(t_corner::AbstractMatrix{<:Integer}, k::Int, ::Val{d}) where {d}
     s = k + 1; n = s^d; nc = 1 << d
     size(t_corner, 1) == nc || throw(ArgumentError(

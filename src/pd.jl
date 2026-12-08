@@ -861,7 +861,7 @@ given by the `nu` of the `Convex`. The built-in constraints (`convex_linear`,
 - `logfile`: an `IO` that receives a copy of the log.
 
 # Result
-An [`MGBSOL`](@ref) like the one of `mgb_solve`; as there, a solve that does not converge
+An `MGBSOL` like the one of `mgb_solve`; as there, a solve that does not converge
 throws an `MGBConvergenceFailure` (code `:infeasible` when the primal residual does not
 vanish, `:stall`, `:iteration_limit` or `:numerical` otherwise), whose message includes
 the iteration log. `sol.z` is the solution, `sol.log` the

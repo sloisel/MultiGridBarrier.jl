@@ -12,7 +12,15 @@ md"# MultiGridBarrier $v"
 
 [MultiGridBarrier](https://github.com/sloisel/MultiGridBarrier.jl) is a Julia module for
 solving nonlinear convex optimization problems in function spaces, such as p-Laplace
-problems. When regularity conditions are satisfied, the solvers are quasi-optimal.
+problems. It has two interior-point solvers:
+
+- [`pd_solve`](@ref), a primal-dual path-following method with predictor-corrector steps
+  and per-node neighbourhoods of the central path. It works on the fine grid, typically
+  takes 10 to 20 Newton steps with little dependence on the mesh size, and returns a
+  certified duality gap. It is the default of the JuMP front end.
+- [`mgb_solve`](@ref), the multigrid barrier method, its predecessor, which couples a
+  barrier method with a multigrid hierarchy. It is quasi-optimal when regularity
+  conditions are satisfied, as the papers in the bibliography prove.
 
 The package features finite element and spectral discretizations in 1d, 2d, and 3d, and
 two ways in:
@@ -118,20 +126,23 @@ kinds — and the JuMP API reference.
 
 Under both front ends sits the same native pipeline — each step a plain function
 returning a plain object. A `Geometry` (from Gmsh as here, or from the built-in mesh
-constructors — see the [API Guide](api_guide.md)) gets a multigrid hierarchy, the
-hierarchy an assembled convex problem, and the problem a solution; this solves a
-p-Laplace problem on the same L-shaped mesh:
+constructors — see the [API Guide](api_guide.md)) gets a hierarchy, the hierarchy an
+assembled convex problem, and the problem a solution; this solves a p-Laplace problem on
+the same L-shaped mesh:
 
 ```@example home
-hierarchy = amg(gm.geometry)                    # 1. an algebraic multigrid hierarchy
+hierarchy = single_grid(gm.geometry)            # 1. a one-level hierarchy
 problem   = assemble(hierarchy; p = 1.5)        # 2. an assembled convex problem
-solution  = mgb_solve(problem; verbose = false) # 3. the multigrid barrier solve
+solution  = pd_solve(problem; verbose = false)  # 3. the primal-dual solve
 plot(solution)
 savefig("home_lowlevel.svg"); nothing # hide
 close() # hide
 ```
 
 ![](home_lowlevel.svg)
+
+For the multigrid barrier method, attach an algebraic multigrid hierarchy instead and
+call `mgb_solve`: `mgb_solve(assemble(amg(gm.geometry); p = 1.5))`.
 
 This is where the package's full breadth lives: tensor-product ``Q_k`` and simplicial
 elements, spectral discretizations, embedded manifolds, slit domains via explicit
@@ -143,8 +154,8 @@ docstrings; [PyAMG](pyamg.md) documents the optional multigrid coarsenings.
 
 ## Bibliography
 
-This package implements and builds on a growing line of work on barrier methods for
-convex problems in function spaces. If you use it in your research, please cite the
+This package implements and builds on a growing line of work on interior-point methods
+for convex problems in function spaces. If you use it in your research, please cite the
 paper(s) most relevant to your work:
 
 - S. Loisel, *Algorithm MGB to solve highly nonlinear elliptic PDEs in Õ(1) Newton
