@@ -149,6 +149,8 @@ paper(s) most relevant to your work:
 
 - S. Loisel, *Algorithm MGB to solve highly nonlinear elliptic PDEs in Õ(1) Newton
   steps*, SIAM Journal on Optimization, to appear.
+- S. Loisel, *The Multi-Grid-Barrier method on nonuniform grids*, SIAM Journal on
+  Numerical Analysis, to appear.
 - S. Loisel, *The Algebraic Multi-Grid-Barrier Method for Solving p-Laplace and
   Other Convex Optimization Problems*, Proceedings of the 29th International
   Conference on Domain Decomposition Methods, 2026.

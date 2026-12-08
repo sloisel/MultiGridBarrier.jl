@@ -44,6 +44,14 @@ references:
     year: 2026
     notes: "To appear"
   - type: article
+    title: "The Multi-Grid-Barrier method on nonuniform grids"
+    authors:
+      - family-names: Loisel
+        given-names: Sébastien
+    journal: "SIAM Journal on Numerical Analysis"
+    year: 2026
+    notes: "To appear"
+  - type: article
     title: "Efficient algorithms for solving the p-Laplacian in polynomial time"
     authors:
       - family-names: Loisel
